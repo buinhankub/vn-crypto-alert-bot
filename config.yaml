@@ -64,7 +64,7 @@ vn_stock:
   # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho CKVN
   signals:
     bottom:
-      rsi_max: 30.0                 # Tiêu chí 1: RSI(14) <= 30
+      rsi_max: 28.0                 # Tiêu chí 1: RSI(14) <= 30
       bb_pct_b_max: 0.08            # Tiêu chí 2: Giá chạm/xuyên dải dưới BB(20,2)
       ema20_discount_pct: -5.0      # Hoặc chiết khấu >= 5% dưới EMA20
       volume_ratio_min: 1.4         # Tiêu chí 3: Vol >= 1.4x MA20 (cao trào bán) hoặc phân kỳ dương RSI
@@ -110,10 +110,10 @@ crypto:
   # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho Crypto
   signals:
     bottom:
-      rsi_max: 99.0                 # Tiêu chí 1: RSI(14) <= 28
-      bb_pct_b_max: 2.0            # Tiêu chí 2: Giá chạm/xuyên dải dưới BB(20,2)
+      rsi_max: 28.0                 # Tiêu chí 1: RSI(14) <= 28
+      bb_pct_b_max: 0.05            # Tiêu chí 2: Giá chạm/xuyên dải dưới BB(20,2)
       ema20_discount_pct: -4.0      # Chiết khấu >= 4% dưới EMA20
-      volume_ratio_min: 0.0         # Tiêu chí 3: Vol >= 1.6x MA20 (bán tháo) hoặc phân kỳ dương RSI
+      volume_ratio_min: 1.5         # Tiêu chí 3: Vol >= 1.6x MA20 (bán tháo) hoặc phân kỳ dương RSI
       min_lower_wick_ratio: 0.30    # Hoặc nến rút chân dưới >= 30% biên độ nến
     top:
       rsi_min: 75.0                 # Tiêu chí 1: RSI(14) >= 75
