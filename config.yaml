@@ -23,6 +23,7 @@ vn_stock:
   indices:
     - "VNINDEX"
     - "VN30"
+    - "VNMidcap"
   # Danh mục cổ phiếu theo dõi (VN30 + nhóm Chứng khoán, BĐS, Thép, Ngân hàng nhạy Margin)
   watchlist:
     # Ngân hàng & Trụ VN30
@@ -104,8 +105,8 @@ crypto:
     - "NEARUSDT"
     - "APTUSDT"
     - "ARBUSDT"
-    - "OPUSDT"
-    - "PEPEUSDT"
+    - "XAUTSDT"
+    - "PAXGUSDT"
   # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho Crypto
   signals:
     bottom:
