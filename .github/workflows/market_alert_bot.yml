@@ -3,6 +3,7 @@ name: Market Alert Bot (VN Stock & Crypto 24/7)
 on:
   schedule:
     - cron: '*/15 * * * *'
+    - cron: '10 8 * * *'
 
   workflow_dispatch:
     inputs:
@@ -16,6 +17,14 @@ on:
           - 'false'
       test_telegram:
         description: 'Gửi tin nhắn kiểm tra kết nối Telegram?'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      send_heartbeat:
+        description: 'Gửi ngay bản tin điểm danh 15:10 (VN-Index, VNMidcap, BTC)?'
         required: false
         default: 'false'
         type: choice
@@ -67,6 +76,9 @@ jobs:
           fi
           if [ "${{ github.event.inputs.test_telegram }}" = "true" ]; then
             ARGS="$ARGS --test-telegram"
+          fi
+          if [ "${{ github.event.inputs.send_heartbeat }}" = "true" ]; then
+            ARGS="$ARGS --send-heartbeat"
           fi
           python main.py $ARGS
 
