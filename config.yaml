@@ -1,0 +1,129 @@
+# ==============================================================================
+# CẤU HÌNH BOT CẢNH BÁO CHỨNG KHOÁN VIỆT NAM & CRYPTO (3/3 ĐỈNH/ĐÁY & CALL MARGIN)
+# ==============================================================================
+
+timezone: "Asia/Ho_Chi_Minh"
+
+# Thời gian chống lặp lại cảnh báo (phút) cho cùng 1 mã & cùng loại tín hiệu
+cooldown:
+  symbol_alert_minutes: 180        # 3 giờ cho tín hiệu 3/3 Đỉnh hoặc 3/3 Đáy
+  market_margin_call_minutes: 90   # 1.5 giờ cho cảnh báo Call Margin chéo toàn thị trường
+
+# Cấu hình Chứng khoán Việt Nam
+vn_stock:
+  enabled: true
+  # Khung giờ quét theo giờ Việt Nam (Thứ 2 - Thứ 6)
+  trading_sessions:
+    - ["09:00", "11:35"]
+    - ["13:00", "15:05"]
+  # Khung thời gian nến để tính chỉ báo 3/3 Đỉnh/Đáy ("D" = ngày, "60" = 1 giờ, "30" = 30 phút)
+  timeframe: "D"
+  lookback_days: 120
+  # Chỉ số thị trường để đo Call Margin chéo
+  indices:
+    - "VNINDEX"
+    - "VN30"
+  # Danh mục cổ phiếu theo dõi (VN30 + nhóm Chứng khoán, BĐS, Thép, Ngân hàng nhạy Margin)
+  watchlist:
+    # Ngân hàng & Trụ VN30
+    - "VCB"
+    - "BID"
+    - "CTG"
+    - "TCB"
+    - "MBB"
+    - "VPB"
+    - "ACB"
+    - "STB"
+    - "HDB"
+    - "FPT"
+    - "MWG"
+    - "MSN"
+    - "VNM"
+    - "GAS"
+    - "VIC"
+    - "VHM"
+    # Chứng khoán (nhạy Call Margin)
+    - "SSI"
+    - "VND"
+    - "VCI"
+    - "HCM"
+    - "SHS"
+    - "VIX"
+    # Bất động sản & Xây dựng (nhạy Call Margin)
+    - "DIG"
+    - "DXG"
+    - "NVL"
+    - "PDR"
+    - "KBC"
+    - "CEO"
+    # Thép & Vật liệu
+    - "HPG"
+    - "HSG"
+    - "NKG"
+  # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho CKVN
+  signals:
+    bottom:
+      rsi_max: 30.0                 # Tiêu chí 1: RSI(14) <= 30
+      bb_pct_b_max: 0.08            # Tiêu chí 2: Giá chạm/xuyên dải dưới BB(20,2)
+      ema20_discount_pct: -5.0      # Hoặc chiết khấu >= 5% dưới EMA20
+      volume_ratio_min: 1.4         # Tiêu chí 3: Vol >= 1.4x MA20 (cao trào bán) hoặc phân kỳ dương RSI
+      min_lower_wick_ratio: 0.30    # Hoặc nến rút chân dưới >= 30% biên độ nến
+    top:
+      rsi_min: 72.0                 # Tiêu chí 1: RSI(14) >= 72
+      bb_pct_b_min: 0.95            # Tiêu chí 2: Giá chạm/vượt dải trên BB(20,2)
+      ema20_premium_pct: 6.0        # Hoặc kéo dãn >= 6% trên EMA20
+      volume_ratio_min: 1.4         # Tiêu chí 3: Vol >= 1.4x MA20 (phân phối) hoặc phân kỳ âm RSI
+      min_upper_wick_ratio: 0.30    # Hoặc râu nến trên >= 30% biên độ nến
+  # Ngưỡng phát hiện CALL MARGIN CHÉO toàn thị trường CKVN
+  cross_margin_call:
+    index_drop_pct: -2.2            # VNINDEX hoặc VN30 giảm mạnh <= -2.2% trong phiên
+    heavy_drop_stock_pct: -4.5      # Cổ phiếu giảm sâu <= -4.5%
+    near_floor_stock_pct: -6.3      # Cổ phiếu sàn/cận sàn HOSE (<= -6.3%)
+    min_heavy_drop_breadth_pct: 35.0  # >= 35% rổ theo dõi giảm sâu
+    min_near_floor_breadth_pct: 15.0  # HOẶC >= 15% rổ theo dõi sàn/cận sàn
+    min_avg_volume_ratio: 1.35      # Thanh khoản trung bình đột biến >= 1.35x MA20
+
+# Cấu hình Thị trường Crypto (Binance - Chạy 24/7)
+crypto:
+  enabled: true
+  # Khung thời gian nến ("15m", "1h", "4h", "1d") - khuyên dùng 1h hoặc 4h để tránh nhiễu
+  timeframe: "1h"
+  candle_limit: 120
+  # Danh mục coin theo dõi trên Binance Spot (USDT pairs)
+  watchlist:
+    - "BTCUSDT"
+    - "ETHUSDT"
+    - "BNBUSDT"
+    - "SOLUSDT"
+    - "XRPUSDT"
+    - "DOGEUSDT"
+    - "ADAUSDT"
+    - "AVAXUSDT"
+    - "LINKUSDT"
+    - "SUIUSDT"
+    - "NEARUSDT"
+    - "APTUSDT"
+    - "ARBUSDT"
+    - "OPUSDT"
+    - "PEPEUSDT"
+  # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho Crypto
+  signals:
+    bottom:
+      rsi_max: 28.0                 # Tiêu chí 1: RSI(14) <= 28
+      bb_pct_b_max: 0.05            # Tiêu chí 2: Giá chạm/xuyên dải dưới BB(20,2)
+      ema20_discount_pct: -4.0      # Chiết khấu >= 4% dưới EMA20
+      volume_ratio_min: 1.6         # Tiêu chí 3: Vol >= 1.6x MA20 (bán tháo) hoặc phân kỳ dương RSI
+      min_lower_wick_ratio: 0.30    # Hoặc nến rút chân dưới >= 30% biên độ nến
+    top:
+      rsi_min: 75.0                 # Tiêu chí 1: RSI(14) >= 75
+      bb_pct_b_min: 0.96            # Tiêu chí 2: Giá chạm/vượt dải trên BB(20,2)
+      ema20_premium_pct: 5.0        # Kéo dãn >= 5% trên EMA20
+      volume_ratio_min: 1.6         # Tiêu chí 3: Vol >= 1.6x MA20 (phân phối) hoặc phân kỳ âm RSI
+      min_upper_wick_ratio: 0.30    # Hoặc râu nến trên >= 30% biên độ nến
+  # Ngưỡng phát hiện CALL MARGIN CHÉO / LIQUIDATION CASCADE trên Crypto
+  cross_margin_call:
+    btc_1h_drop_pct: -3.0           # BTC giảm <= -3.0% trong 1 nến 1h
+    btc_24h_drop_pct: -6.0          # HOẶC BTC giảm <= -6.0% trong 24h
+    alt_24h_drop_pct: -7.5          # Altcoin giảm sâu <= -7.5% trong 24h
+    min_alt_dump_breadth_pct: 55.0  # >= 55% rổ coin đồng loạt giảm sâu
+    min_avg_volume_ratio: 1.8       # Thanh khoản bán tháo >= 1.8x MA20

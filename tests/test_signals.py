@@ -1,0 +1,134 @@
+"""Kiểm thử đơn vị cho bộ tín hiệu 3/3 Đáy, 3/3 Đỉnh, Call Margin chéo, giờ giao dịch VN và cooldown."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+from bot.config import is_vn_trading_time, load_config
+from bot.notifier import build_telegram_message
+from bot.signals import (
+    detect_crypto_cross_margin_call,
+    detect_vn_cross_margin_call,
+    evaluate_symbol_signals,
+)
+from bot.state import AlertState
+
+
+def _make_ohlcv(closes: list[float], volumes: list[float], lower_wick_last: float = 0.0, upper_wick_last: float = 0.0) -> pd.DataFrame:
+    n = len(closes)
+    ts = pd.date_range("2026-01-01", periods=n, freq="D", tz="UTC")
+    opens = [closes[0]] + closes[:-1]
+    highs = [max(o, c) * 1.005 for o, c in zip(opens, closes)]
+    lows = [min(o, c) * 0.995 for o, c in zip(opens, closes)]
+    if lower_wick_last > 0:
+        lows[-1] = min(opens[-1], closes[-1]) * (1.0 - lower_wick_last)
+    if upper_wick_last > 0:
+        highs[-1] = max(opens[-1], closes[-1]) * (1.0 + upper_wick_last)
+    return pd.DataFrame(
+        {
+            "timestamp": ts,
+            "open": opens,
+            "high": highs,
+            "low": lows,
+            "close": closes,
+            "volume": volumes,
+        }
+    )
+
+
+class TestMarketAlertBot(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cfg = load_config(Path(__file__).resolve().parent.parent / "config.yaml")
+
+    def test_bottom_3_of_3_signal(self) -> None:
+        # Tạo chuỗi giá đi ngang rồi rơi mạnh liên tiếp + bùng nổ khối lượng ở phiên cuối
+        closes = [100.0 + (i % 2) * 0.4 for i in range(45)] + [
+            97.0, 94.0, 91.0, 88.5, 86.0, 83.5, 80.0, 76.5, 73.0
+        ]
+        vols = [1_000_000.0] * (len(closes) - 1) + [2_800_000.0]
+        df = _make_ohlcv(closes, vols, lower_wick_last=0.04)
+
+        alert, snap = evaluate_symbol_signals("VN", "SSI", df, self.cfg["vn_stock"]["signals"])
+        self.assertIsNotNone(snap)
+        self.assertIsNotNone(alert)
+        assert alert is not None
+        self.assertEqual(alert.alert_type, "BOTTOM_3_3")
+        self.assertEqual(len(alert.reasons), 3)
+
+    def test_top_3_of_3_signal(self) -> None:
+        # Tạo chuỗi giá đi ngang rồi tăng nóng liên tiếp + khối lượng phân phối ở phiên cuối
+        closes = [100.0 - (i % 2) * 0.3 for i in range(45)] + [
+            103.0, 106.5, 110.0, 114.0, 118.5, 123.0, 128.0, 133.5, 139.0
+        ]
+        vols = [1_000_000.0] * (len(closes) - 1) + [2_900_000.0]
+        df = _make_ohlcv(closes, vols, upper_wick_last=0.04)
+
+        alert, snap = evaluate_symbol_signals("CRYPTO", "BTCUSDT", df, self.cfg["crypto"]["signals"])
+        self.assertIsNotNone(snap)
+        self.assertIsNotNone(alert)
+        assert alert is not None
+        self.assertEqual(alert.alert_type, "TOP_3_3")
+        self.assertEqual(len(alert.reasons), 3)
+
+    def test_vn_cross_margin_call_detector(self) -> None:
+        idx_snaps = {
+            "VNINDEX": {"price": 1210.5, "pct_change": -3.1, "vol_ratio": 1.8},
+            "VN30": {"price": 1245.2, "pct_change": -3.4, "vol_ratio": 1.9},
+        }
+        stock_snaps = [
+            {"symbol": f"STK{i}", "price": 20.0, "pct_change": -6.8 if i < 6 else -5.0 if i < 14 else -2.0, "vol_ratio": 1.7}
+            for i in range(20)
+        ]
+        cm = detect_vn_cross_margin_call(idx_snaps, stock_snaps, self.cfg["vn_stock"]["cross_margin_call"])
+        self.assertIsNotNone(cm)
+        assert cm is not None
+        self.assertEqual(cm.severity, "KHẨN CẤP")
+
+    def test_crypto_cross_margin_call_detector(self) -> None:
+        coin_snaps = [{"symbol": "BTCUSDT", "price": 82000.0, "pct_change": -3.8, "vol_ratio": 2.4}] + [
+            {"symbol": f"ALT{i}USDT", "price": 10.0, "pct_change": -5.2, "vol_ratio": 2.2}
+            for i in range(10)
+        ]
+        tickers_24h = {"BTCUSDT": {"priceChangePercent": -7.2}}
+        for i in range(10):
+            tickers_24h[f"ALT{i}USDT"] = {"priceChangePercent": -11.5 if i < 8 else -3.0}
+
+        cm = detect_crypto_cross_margin_call(coin_snaps, tickers_24h, self.cfg["crypto"]["cross_margin_call"])
+        self.assertIsNotNone(cm)
+        assert cm is not None
+        self.assertEqual(cm.severity, "KHẨN CẤP")
+
+    def test_vn_trading_time_schedule(self) -> None:
+        tz = ZoneInfo("Asia/Ho_Chi_Minh")
+        # Thứ 2 10:15 -> trong phiên sáng
+        self.assertTrue(is_vn_trading_time(self.cfg, datetime(2026, 11, 30, 10, 15, tzinfo=tz)))
+        # Thứ 2 12:15 -> nghỉ trưa
+        self.assertFalse(is_vn_trading_time(self.cfg, datetime(2026, 11, 30, 12, 15, tzinfo=tz)))
+        # Thứ 2 14:20 -> phiên chiều (hay xảy ra Call Margin)
+        self.assertTrue(is_vn_trading_time(self.cfg, datetime(2026, 11, 30, 14, 20, tzinfo=tz)))
+        # Chủ nhật 10:15 -> cuối tuần
+        self.assertFalse(is_vn_trading_time(self.cfg, datetime(2026, 11, 29, 10, 15, tzinfo=tz)))
+
+    def test_cooldown_and_telegram_formatter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            st = AlertState(Path(tmpdir) / "alert_state.json")
+            t0 = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
+            self.assertTrue(st.can_send("VN:SSI:BOTTOM_3_3", 120, now=t0))
+            st.mark_sent("VN:SSI:BOTTOM_3_3", now=t0)
+            st.save()
+            self.assertFalse(st.can_send("VN:SSI:BOTTOM_3_3", 120, now=t0 + timedelta(minutes=60)))
+            self.assertTrue(st.can_send("VN:SSI:BOTTOM_3_3", 120, now=t0 + timedelta(minutes=125)))
+
+        msg = build_telegram_message(datetime(2026, 11, 30, 14, 15, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh")), [], [])
+        self.assertIn("CẢNH BÁO THỊ TRƯỜNG TỰ ĐỘNG", msg)
+
+
+if __name__ == "__main__":
+    unittest.main()
