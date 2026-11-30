@@ -1,0 +1,78 @@
+name: Market Alert Bot (VN Stock & Crypto 24/7)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+
+  workflow_dispatch:
+    inputs:
+      force_vn:
+        description: 'Ép quét Chứng khoán VN kể cả ngoài giờ giao dịch?'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      test_telegram:
+        description: 'Gửi tin nhắn kiểm tra kết nối Telegram?'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+concurrency:
+  group: market-alert-bot
+  cancel-in-progress: false
+
+jobs:
+  scan-markets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Thiết lập Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Cài đặt thư viện
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Khôi phục bộ nhớ chống spam (cooldown state)
+        uses: actions/cache/restore@v4
+        id: state-cache
+        with:
+          path: state/alert_state.json
+          key: alert-state-${{ github.run_id }}
+          restore-keys: |
+            alert-state-
+
+      - name: Chạy Bot quét thị trường VN & Crypto
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.force_vn }}" = "true" ]; then
+            ARGS="$ARGS --force-vn"
+          fi
+          if [ "${{ github.event.inputs.test_telegram }}" = "true" ]; then
+            ARGS="$ARGS --test-telegram"
+          fi
+          python main.py $ARGS
+
+      - name: Lưu bộ nhớ chống spam cho phiên chạy kế tiếp
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state/alert_state.json
+          key: alert-state-${{ github.run_id }}
