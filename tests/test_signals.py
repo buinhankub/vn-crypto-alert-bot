@@ -1,4 +1,4 @@
-"""Kiểm thử đơn vị cho bộ tín hiệu 3/3 Đáy, 3/3 Đỉnh, Call Margin chéo, giờ giao dịch VN và cooldown."""
+"""Kiểm thử đơn vị cho bộ tín hiệu 3/3 Đáy, 3/3 Đỉnh, Call Margin chéo, điểm danh 15:10 và cooldown."""
 
 from __future__ import annotations
 
@@ -8,11 +8,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import numpy as np
 import pandas as pd
 
-from bot.config import is_vn_trading_time, load_config
-from bot.notifier import build_telegram_message
+from bot.config import is_heartbeat_window, is_vn_trading_time, load_config
+from bot.notifier import build_heartbeat_message, build_telegram_message
 from bot.signals import (
     detect_crypto_cross_margin_call,
     detect_vn_cross_margin_call,
@@ -21,7 +20,12 @@ from bot.signals import (
 from bot.state import AlertState
 
 
-def _make_ohlcv(closes: list[float], volumes: list[float], lower_wick_last: float = 0.0, upper_wick_last: float = 0.0) -> pd.DataFrame:
+def _make_ohlcv(
+    closes: list[float],
+    volumes: list[float],
+    lower_wick_last: float = 0.0,
+    upper_wick_last: float = 0.0,
+) -> pd.DataFrame:
     n = len(closes)
     ts = pd.date_range("2026-01-01", periods=n, freq="D", tz="UTC")
     opens = [closes[0]] + closes[:-1]
@@ -48,7 +52,6 @@ class TestMarketAlertBot(unittest.TestCase):
         self.cfg = load_config(Path(__file__).resolve().parent.parent / "config.yaml")
 
     def test_bottom_3_of_3_signal(self) -> None:
-        # Tạo chuỗi giá đi ngang rồi rơi mạnh liên tiếp + bùng nổ khối lượng ở phiên cuối
         closes = [100.0 + (i % 2) * 0.4 for i in range(45)] + [
             97.0, 94.0, 91.0, 88.5, 86.0, 83.5, 80.0, 76.5, 73.0
         ]
@@ -63,7 +66,6 @@ class TestMarketAlertBot(unittest.TestCase):
         self.assertEqual(len(alert.reasons), 3)
 
     def test_top_3_of_3_signal(self) -> None:
-        # Tạo chuỗi giá đi ngang rồi tăng nóng liên tiếp + khối lượng phân phối ở phiên cuối
         closes = [100.0 - (i % 2) * 0.3 for i in range(45)] + [
             103.0, 106.5, 110.0, 114.0, 118.5, 123.0, 128.0, 133.5, 139.0
         ]
@@ -83,7 +85,12 @@ class TestMarketAlertBot(unittest.TestCase):
             "VN30": {"price": 1245.2, "pct_change": -3.4, "vol_ratio": 1.9},
         }
         stock_snaps = [
-            {"symbol": f"STK{i}", "price": 20.0, "pct_change": -6.8 if i < 6 else -5.0 if i < 14 else -2.0, "vol_ratio": 1.7}
+            {
+                "symbol": f"STK{i}",
+                "price": 20.0,
+                "pct_change": -6.8 if i < 6 else -5.0 if i < 14 else -2.0,
+                "vol_ratio": 1.7,
+            }
             for i in range(20)
         ]
         cm = detect_vn_cross_margin_call(idx_snaps, stock_snaps, self.cfg["vn_stock"]["cross_margin_call"])
@@ -105,18 +112,36 @@ class TestMarketAlertBot(unittest.TestCase):
         assert cm is not None
         self.assertEqual(cm.severity, "KHẨN CẤP")
 
-    def test_vn_trading_time_schedule(self) -> None:
+    def test_vn_trading_time_and_heartbeat_window(self) -> None:
         tz = ZoneInfo("Asia/Ho_Chi_Minh")
-        # Thứ 2 10:15 -> trong phiên sáng
         self.assertTrue(is_vn_trading_time(self.cfg, datetime(2026, 11, 30, 10, 15, tzinfo=tz)))
-        # Thứ 2 12:15 -> nghỉ trưa
         self.assertFalse(is_vn_trading_time(self.cfg, datetime(2026, 11, 30, 12, 15, tzinfo=tz)))
-        # Thứ 2 14:20 -> phiên chiều (hay xảy ra Call Margin)
         self.assertTrue(is_vn_trading_time(self.cfg, datetime(2026, 11, 30, 14, 20, tzinfo=tz)))
-        # Chủ nhật 10:15 -> cuối tuần
         self.assertFalse(is_vn_trading_time(self.cfg, datetime(2026, 11, 29, 10, 15, tzinfo=tz)))
 
-    def test_cooldown_and_telegram_formatter(self) -> None:
+        # Khung điểm danh 15:10 - 16:30 hằng ngày
+        self.assertFalse(is_heartbeat_window(self.cfg, datetime(2026, 11, 30, 15, 5, tzinfo=tz)))
+        self.assertTrue(is_heartbeat_window(self.cfg, datetime(2026, 11, 30, 15, 10, tzinfo=tz)))
+        self.assertTrue(is_heartbeat_window(self.cfg, datetime(2026, 11, 30, 15, 25, tzinfo=tz)))
+        self.assertFalse(is_heartbeat_window(self.cfg, datetime(2026, 11, 30, 17, 0, tzinfo=tz)))
+
+    def test_heartbeat_message_and_cooldown(self) -> None:
+        tz = ZoneInfo("Asia/Ho_Chi_Minh")
+        hb_msg = build_heartbeat_message(
+            datetime(2026, 11, 30, 15, 10, tzinfo=tz),
+            [
+                {"label": "VN-Index", "ok": True, "price": 1250.45, "pct_change": 0.62, "rsi14": 54.2},
+                {"label": "VNMidcap", "ok": True, "price": 1890.12, "pct_change": -0.35, "rsi14": 48.7},
+            ],
+            {"ok": True, "price": 96420.5, "pct_24h": 1.45, "rsi14": 56.3},
+            31,
+            15,
+        )
+        self.assertIn("VN-Index", hb_msg)
+        self.assertIn("VNMidcap", hb_msg)
+        self.assertIn("BTC/USDT", hb_msg)
+        self.assertIn("ĐIỂM DANH BOT HÀNG NGÀY", hb_msg)
+
         with tempfile.TemporaryDirectory() as tmpdir:
             st = AlertState(Path(tmpdir) / "alert_state.json")
             t0 = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
@@ -126,7 +151,7 @@ class TestMarketAlertBot(unittest.TestCase):
             self.assertFalse(st.can_send("VN:SSI:BOTTOM_3_3", 120, now=t0 + timedelta(minutes=60)))
             self.assertTrue(st.can_send("VN:SSI:BOTTOM_3_3", 120, now=t0 + timedelta(minutes=125)))
 
-        msg = build_telegram_message(datetime(2026, 11, 30, 14, 15, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh")), [], [])
+        msg = build_telegram_message(datetime(2026, 11, 30, 14, 15, tzinfo=tz), [], [])
         self.assertIn("CẢNH BÁO THỊ TRƯỜNG TỰ ĐỘNG", msg)
 
 

@@ -9,6 +9,18 @@ cooldown:
   symbol_alert_minutes: 180        # 3 giờ cho tín hiệu 3/3 Đỉnh hoặc 3/3 Đáy
   market_margin_call_minutes: 90   # 1.5 giờ cho cảnh báo Call Margin chéo toàn thị trường
 
+# Bản tin "Điểm danh" hằng ngày lúc 15:10 chiều (GMT+7) xác nhận bot vẫn đang sống
+daily_heartbeat:
+  enabled: true
+  send_after: "15:10"              # Bắt đầu gửi từ 15:10 giờ VN
+  send_before: "16:30"             # Cửa sổ dự phòng nếu GitHub Actions trễ lịch cron
+  vn_indices:
+    - code: "VNINDEX"
+      label: "VN-Index"
+    - code: "VNMID"
+      label: "VNMidcap"
+  crypto_symbol: "BTCUSDT"
+
 # Cấu hình Chứng khoán Việt Nam
 vn_stock:
   enabled: true
@@ -23,7 +35,6 @@ vn_stock:
   indices:
     - "VNINDEX"
     - "VN30"
-    - "VNMidcap"
   # Danh mục cổ phiếu theo dõi (VN30 + nhóm Chứng khoán, BĐS, Thép, Ngân hàng nhạy Margin)
   watchlist:
     # Ngân hàng & Trụ VN30
@@ -64,7 +75,7 @@ vn_stock:
   # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho CKVN
   signals:
     bottom:
-      rsi_max: 28.0                 # Tiêu chí 1: RSI(14) <= 30
+      rsi_max: 30.0                 # Tiêu chí 1: RSI(14) <= 30
       bb_pct_b_max: 0.08            # Tiêu chí 2: Giá chạm/xuyên dải dưới BB(20,2)
       ema20_discount_pct: -5.0      # Hoặc chiết khấu >= 5% dưới EMA20
       volume_ratio_min: 1.4         # Tiêu chí 3: Vol >= 1.4x MA20 (cao trào bán) hoặc phân kỳ dương RSI
@@ -105,15 +116,15 @@ crypto:
     - "NEARUSDT"
     - "APTUSDT"
     - "ARBUSDT"
-    - "XAUTSDT"
-    - "PAXGUSDT"
+    - "OPUSDT"
+    - "PEPEUSDT"
   # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho Crypto
   signals:
     bottom:
       rsi_max: 28.0                 # Tiêu chí 1: RSI(14) <= 28
       bb_pct_b_max: 0.05            # Tiêu chí 2: Giá chạm/xuyên dải dưới BB(20,2)
       ema20_discount_pct: -4.0      # Chiết khấu >= 4% dưới EMA20
-      volume_ratio_min: 1.5         # Tiêu chí 3: Vol >= 1.6x MA20 (bán tháo) hoặc phân kỳ dương RSI
+      volume_ratio_min: 1.6         # Tiêu chí 3: Vol >= 1.6x MA20 (bán tháo) hoặc phân kỳ dương RSI
       min_lower_wick_ratio: 0.30    # Hoặc nến rút chân dưới >= 30% biên độ nến
     top:
       rsi_min: 75.0                 # Tiêu chí 1: RSI(14) >= 75

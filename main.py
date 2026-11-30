@@ -6,13 +6,19 @@ import argparse
 import logging
 import sys
 import time
+from datetime import datetime
 from typing import Any
 
 import requests
 
-from bot.config import get_now, is_vn_trading_time, load_config
+from bot.config import get_now, is_heartbeat_window, is_vn_trading_time, load_config
 from bot.crypto_data import fetch_binance_24h_tickers, fetch_binance_klines
-from bot.notifier import build_telegram_message, send_telegram_message
+from bot.indicators import compute_indicators
+from bot.notifier import (
+    build_heartbeat_message,
+    build_telegram_message,
+    send_telegram_message,
+)
 from bot.signals import (
     CrossMarginAlert,
     SymbolAlert,
@@ -122,6 +128,75 @@ def scan_crypto_market(
     return symbol_alerts, cross_alerts
 
 
+def run_daily_heartbeat(
+    config: dict[str, Any],
+    now_vn: datetime,
+    session: requests.Session,
+    state: AlertState,
+    force: bool = False,
+    dry_run: bool = False,
+) -> bool:
+    """Gửi tin nhắn điểm danh hằng ngày lúc 15:10 báo VN-Index, VNMidcap, BTC và trạng thái bot."""
+    hb_key = f"DAILY_HEARTBEAT:{now_vn.strftime('%Y-%m-%d')}"
+    if not force:
+        if not is_heartbeat_window(config, now_vn):
+            return True
+        if hb_key in state.data:
+            logger.info("Đã gửi tin nhắn điểm danh hôm nay (%s), bỏ qua.", hb_key)
+            return True
+
+    hb_cfg = config.get("daily_heartbeat", {})
+    vn_indices_cfg = hb_cfg.get(
+        "vn_indices",
+        [{"code": "VNINDEX", "label": "VN-Index"}, {"code": "VNMID", "label": "VNMidcap"}],
+    )
+    btc_symbol = str(hb_cfg.get("crypto_symbol", "BTCUSDT"))
+
+    vn_items: list[dict[str, Any]] = []
+    for item in vn_indices_cfg:
+        code = str(item.get("code", "VNINDEX"))
+        label = str(item.get("label", code))
+        df = fetch_vn_ohlcv(code, resolution="D", lookback_days=120, session=session)
+        ind = compute_indicators(df) if not df.empty else None
+        if ind is not None and not ind.empty:
+            last = ind.iloc[-1]
+            vn_items.append(
+                {
+                    "label": label,
+                    "ok": True,
+                    "price": float(last["close"]),
+                    "pct_change": float(last["pct_change"]) if last["pct_change"] == last["pct_change"] else 0.0,
+                    "rsi14": float(last["rsi14"]),
+                }
+            )
+        else:
+            vn_items.append({"label": label, "ok": False})
+        time.sleep(0.15)
+
+    btc_info: dict[str, Any] = {"ok": False}
+    btc_df = fetch_binance_klines(btc_symbol, interval="1h", limit=120, session=session)
+    btc_24h = fetch_binance_24h_tickers([btc_symbol], session=session).get(btc_symbol, {})
+    btc_ind = compute_indicators(btc_df) if not btc_df.empty else None
+    if btc_ind is not None and not btc_ind.empty:
+        last_btc = btc_ind.iloc[-1]
+        btc_info = {
+            "ok": True,
+            "price": float(btc_24h.get("lastPrice", last_btc["close"])),
+            "pct_24h": float(btc_24h.get("priceChangePercent", last_btc["pct_change"])),
+            "rsi14": float(last_btc["rsi14"]),
+        }
+
+    vn_count = len(config.get("vn_stock", {}).get("watchlist", []))
+    cr_count = len(config.get("crypto", {}).get("watchlist", []))
+    msg = build_heartbeat_message(now_vn, vn_items, btc_info, vn_count, cr_count)
+
+    logger.info("Đang gửi tin nhắn điểm danh hằng ngày lúc 15:10...")
+    ok = send_telegram_message(msg, dry_run=dry_run)
+    if ok and not dry_run:
+        state.mark_sent(hb_key)
+    return ok
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Bot tự động cảnh báo 3/3 Đỉnh/Đáy & Call Margin chéo cho CKVN và Crypto."
@@ -138,6 +213,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Gửi 1 tin nhắn kiểm tra kết nối Telegram ngay lập tức",
     )
+    parser.add_argument(
+        "--send-heartbeat",
+        action="store_true",
+        help="Gửi ngay bản tin điểm danh hằng ngày (VN-Index, VNMidcap, BTC)",
+    )
     return parser.parse_args()
 
 
@@ -152,16 +232,25 @@ def main() -> int:
         msg = (
             f"<b>✅ KẾT NỐI BOT THÀNH CÔNG</b>\n"
             f"Thời gian VN: <i>{now_vn.strftime('%H:%M:%S %d/%m/%Y')}</i>\n"
-            f"Bot đã sẵn sàng quét Chứng khoán VN (trong phiên) & Crypto Binance (24/7) "
-            f"để báo 3/3 Đáy, 3/3 Đỉnh và Call Margin chéo!"
+            f"Bot đã sẵn sàng quét Chứng khoán VN (trong phiên), Crypto Binance (24/7) "
+            f"và điểm danh hằng ngày lúc 15:10!"
         )
         ok = send_telegram_message(msg, dry_run=args.dry_run)
         return 0 if ok else 1
 
     all_symbol_alerts: list[SymbolAlert] = []
     all_cross_alerts: list[CrossMarginAlert] = []
+    heartbeat_ok = True
 
     with requests.Session() as session:
+        # 0. Kiểm tra & gửi tin nhắn điểm danh hằng ngày lúc 15:10 (hoặc khi ép gửi thủ công)
+        if args.send_heartbeat:
+            heartbeat_ok = run_daily_heartbeat(
+                config, now_vn, session, state, force=True, dry_run=args.dry_run
+            )
+            state.save()
+            return 0 if heartbeat_ok else 1
+
         # 1. Quét Chứng khoán VN (chỉ trong giờ giao dịch T2–T6 hoặc khi có --force-vn)
         if config.get("vn_stock", {}).get("enabled", True):
             if args.force_vn or is_vn_trading_time(config, now_vn):
@@ -180,7 +269,12 @@ def main() -> int:
             all_symbol_alerts.extend(cr_syms)
             all_cross_alerts.extend(cr_cm)
 
-    # 3. Lọc chống spam (Cooldown)
+        # 3. Nếu đang trong khung 15:10–16:30 GMT+7 và hôm nay chưa điểm danh -> gửi điểm danh 1 lần
+        heartbeat_ok = run_daily_heartbeat(
+            config, now_vn, session, state, force=False, dry_run=args.dry_run
+        )
+
+    # 4. Lọc chống spam (Cooldown) cho tín hiệu cảnh báo
     cd_cfg = config.get("cooldown", {})
     sym_cd = int(cd_cfg.get("symbol_alert_minutes", 180))
     cm_cd = int(cd_cfg.get("market_margin_call_minutes", 90))
@@ -201,21 +295,21 @@ def main() -> int:
         else:
             logger.info("Bỏ qua %s (đang trong thời gian cooldown %d phút).", key, cm_cd)
 
-    # 4. Gửi Telegram nếu có tín hiệu mới
+    # 5. Gửi Telegram nếu có tín hiệu mới
+    alerts_ok = True
     if fresh_symbols or fresh_cross:
         message = build_telegram_message(now_vn, fresh_cross, fresh_symbols)
-        sent = send_telegram_message(message, dry_run=args.dry_run)
-        if sent and not args.dry_run:
+        alerts_ok = send_telegram_message(message, dry_run=args.dry_run)
+        if alerts_ok and not args.dry_run:
             for a in fresh_symbols:
                 state.mark_sent(f"{a.market}:{a.symbol}:{a.alert_type}")
             for c in fresh_cross:
                 state.mark_sent(f"{c.market}:CROSS_MARGIN_CALL")
-            state.save()
-        return 0 if sent else 1
+    else:
+        logger.info("Không có mã nào đạt 3/3 Đáy, 3/3 Đỉnh hoặc Call Margin chéo ở phiên quét này.")
 
-    logger.info("Không có mã nào đạt 3/3 Đáy, 3/3 Đỉnh hoặc Call Margin chéo ở phiên quét này.")
     state.save()
-    return 0
+    return 0 if (alerts_ok and heartbeat_ok) else 1
 
 
 if __name__ == "__main__":

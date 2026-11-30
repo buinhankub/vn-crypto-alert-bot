@@ -1,4 +1,4 @@
-"""Nạp cấu hình từ config.yaml và kiểm tra khung giờ giao dịch Việt Nam."""
+"""Nạp cấu hình từ config.yaml và kiểm tra khung giờ giao dịch / điểm danh Việt Nam."""
 
 from __future__ import annotations
 
@@ -45,3 +45,16 @@ def is_vn_trading_time(config: dict[str, Any], now: datetime | None = None) -> b
         if _parse_hhmm(start_str) <= current_t <= _parse_hhmm(end_str):
             return True
     return False
+
+
+def is_heartbeat_window(config: dict[str, Any], now: datetime | None = None) -> bool:
+    """Kiểm tra hiện tại có nằm trong khung giờ gửi tin nhắn điểm danh hằng ngày (15:10–16:30 GMT+7) không."""
+    hb = config.get("daily_heartbeat", {})
+    if not hb.get("enabled", True):
+        return False
+
+    tz_name = config.get("timezone", "Asia/Ho_Chi_Minh")
+    current = now or get_now(tz_name)
+    start_t = _parse_hhmm(str(hb.get("send_after", "15:10")))
+    end_t = _parse_hhmm(str(hb.get("send_before", "16:30")))
+    return start_t <= current.time() <= end_t
