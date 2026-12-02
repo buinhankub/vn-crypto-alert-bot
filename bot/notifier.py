@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from bot.signals import CrossMarginAlert, SymbolAlert
+from bot.signals import CrossMarginAlert, FundAlert, SymbolAlert
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +33,9 @@ def build_heartbeat_message(
     btc_info: dict[str, Any] | None,
     vn_watch_count: int,
     crypto_watch_count: int,
+    fund_items: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Tạo bản tin điểm danh hằng ngày lúc 15:10 báo VN-Index, VNMidcap, BTC và trạng thái bot."""
+    """Tạo bản tin điểm danh hằng ngày lúc 15:10 báo VN-Index, VNMidcap, BTC, CCQ và trạng thái bot."""
     ts_str = now_vn.strftime("%H:%M %d/%m/%Y (GMT+7)")
     lines: list[str] = [
         f"<b>💚 ĐIỂM DANH BOT HÀNG NGÀY</b> | <i>{ts_str}</i>",
@@ -58,6 +59,26 @@ def build_heartbeat_message(
     else:
         lines.append("• ⚠️ Chưa có dữ liệu chỉ số VN")
 
+    if fund_items:
+        lines.append("")
+        lines.append("<b>🏦 Chứng chỉ quỹ mở (so với MA100 tuần):</b>")
+        for f in fund_items:
+            code = html.escape(str(f["code"]))
+            if not f.get("ok"):
+                lines.append(f"• ⚠️ <b>{code}</b>: tạm không lấy được NAV từ Fmarket")
+            elif f.get("ma_val") is None:
+                lines.append(
+                    f"• ℹ️ <b>{code}</b>: NAV <b>{float(f['nav']):,.2f}đ</b> "
+                    f"(mới có {f.get('weeks_count', 0)}/{f.get('ma_weeks', 100)} tuần dữ liệu)"
+                )
+            else:
+                below = bool(f.get("below_ma"))
+                badge = "🔔 <b>DƯỚI MA100W</b>" if below else "✅ Trên MA100W"
+                lines.append(
+                    f"• <b>{code}</b>: <b>{float(f['nav']):,.2f}đ</b> "
+                    f"| MA100W: {float(f['ma_val']):,.2f}đ ({float(f['diff_pct']):+.2f}%) — {badge}"
+                )
+
     lines.append("")
     lines.append("<b>🪙 Thị trường Crypto (Binance 24/7):</b>")
     if btc_info and btc_info.get("ok"):
@@ -70,10 +91,11 @@ def build_heartbeat_message(
     else:
         lines.append("• ⚠️ <b>BTC/USDT</b>: tạm không lấy được dữ liệu từ Binance")
 
+    fund_count = len(fund_items) if fund_items else 0
     lines.append("")
     lines.append(
-        f"📡 <i>Đang giám sát {vn_watch_count} mã CKVN &amp; {crypto_watch_count} coin Crypto "
-        f"(tự báo ngay khi có 3/3 Đỉnh, 3/3 Đáy hoặc Call Margin chéo).</i>"
+        f"📡 <i>Đang giám sát {vn_watch_count} mã CKVN, {crypto_watch_count} coin Crypto "
+        f"&amp; {fund_count} CCQ mở.</i>"
     )
     return "\n".join(lines)
 
@@ -82,6 +104,7 @@ def build_telegram_message(
     now_vn: datetime,
     cross_margin_alerts: list[CrossMarginAlert],
     symbol_alerts: list[SymbolAlert],
+    fund_alerts: list[FundAlert] | None = None,
 ) -> str:
     """Tạo nội dung HTML gọn gàng, dễ đọc nhanh trên thông báo đẩy điện thoại."""
     ts_str = now_vn.strftime("%H:%M %d/%m/%Y (GMT+7)")
@@ -97,7 +120,20 @@ def build_telegram_message(
         if cm.affected_symbols:
             lines.append(f"• <b>Giảm mạnh nhất:</b> {html.escape(', '.join(cm.affected_symbols))}")
 
-    # 2. Nhóm tín hiệu 3/3 Đáy & 3/3 Đỉnh
+    # 2. Cảnh báo Chứng chỉ quỹ mở dưới giá trung bình 100 tuần (MA100W)
+    if fund_alerts:
+        lines.append("")
+        lines.append(f"🏦 <b>CCQ ĐANG DƯỚI GIÁ TRUNG BÌNH 100 TUẦN ({len(fund_alerts)} quỹ)</b>")
+        for fa in fund_alerts:
+            lines.append(
+                f"• <b>{html.escape(fa.code)}</b> — NAV: <b>{fa.nav:,.2f}đ</b> (ngày {html.escape(fa.nav_date)})"
+            )
+            lines.append(
+                f"   MA{fa.ma_weeks} tuần: <b>{fa.ma_weeks_val:,.2f}đ</b> | "
+                f"Chiết khấu: <b>{fa.diff_pct:+.2f}%</b> dưới MA{fa.ma_weeks}W"
+            )
+
+    # 3. Nhóm tín hiệu 3/3 Đáy & 3/3 Đỉnh
     bottoms = [a for a in symbol_alerts if a.alert_type == "BOTTOM_3_3"]
     tops = [a for a in symbol_alerts if a.alert_type == "TOP_3_3"]
 

@@ -1,4 +1,4 @@
-"""Bộ phân tích tín hiệu 3/3 Vùng Đáy, 3/3 Vùng Đỉnh và Call Margin Chéo toàn thị trường."""
+"""Bộ phân tích tín hiệu 3/3 Vùng Đáy, 3/3 Vùng Đỉnh, Call Margin Chéo và CCQ dưới MA100 tuần."""
 
 from __future__ import annotations
 
@@ -35,6 +35,90 @@ class CrossMarginAlert:
     headline: str
     metrics: list[str] = field(default_factory=list)
     affected_symbols: list[str] = field(default_factory=list)
+
+
+@dataclass
+class FundAlert:
+    code: str             # VCBF-BCF, VCBF-MGF, VMEEF
+    nav: float
+    ma_weeks_val: float
+    ma_weeks: int
+    diff_pct: float       # % chênh lệch NAV so với MA100 tuần (âm là đang dưới MA100W)
+    nav_date: str         # YYYY-MM-DD
+    weeks_count: int      # Số tuần dữ liệu thực tế dùng để tính
+
+
+def evaluate_fund_ma_signal(
+    code: str,
+    df: pd.DataFrame,
+    ma_weeks: int = 100,
+) -> tuple[FundAlert | None, dict[str, Any]]:
+    """
+    Đánh giá 1 Chứng chỉ quỹ mở theo đường trung bình động `ma_weeks` tuần (mặc định 100 tuần).
+    - Gộp chuỗi NAV theo tuần giao dịch (cuối mỗi tuần W-FRI) để tính chính xác SMA 100 tuần.
+    - Phát FundAlert khi NAV hiện tại < giá trung bình 100 tuần.
+    """
+    if df is None or df.empty or "date" not in df.columns or "nav" not in df.columns:
+        return None, {"code": code, "ok": False}
+
+    work = df.copy()
+    work["date"] = pd.to_datetime(work["date"], errors="coerce")
+    work["nav"] = pd.to_numeric(work["nav"], errors="coerce")
+    work = work.dropna(subset=["date", "nav"]).sort_values("date").reset_index(drop=True)
+    if work.empty:
+        return None, {"code": code, "ok": False}
+
+    latest_nav = float(work["nav"].iloc[-1])
+    latest_date = work["date"].iloc[-1].strftime("%d/%m/%Y")
+
+    # Chuẩn hóa về khung tuần (giá đóng cửa cuối tuần W-FRI) để tính MA100 tuần chuẩn xác
+    weekly = work.set_index("date")["nav"].resample("W-FRI").last().dropna()
+    weeks_available = len(weekly)
+
+    if weeks_available < ma_weeks:
+        return None, {
+            "code": code,
+            "ok": True,
+            "nav": latest_nav,
+            "nav_date": latest_date,
+            "ma_weeks": ma_weeks,
+            "ma_val": None,
+            "diff_pct": None,
+            "below_ma": False,
+            "weeks_count": weeks_available,
+        }
+
+    ma_val = float(weekly.tail(ma_weeks).mean())
+    diff_pct = ((latest_nav - ma_val) / ma_val) * 100.0 if ma_val > 0 else 0.0
+    below_ma = latest_nav < ma_val
+
+    snapshot: dict[str, Any] = {
+        "code": code,
+        "ok": True,
+        "nav": latest_nav,
+        "nav_date": latest_date,
+        "ma_weeks": ma_weeks,
+        "ma_val": ma_val,
+        "diff_pct": diff_pct,
+        "below_ma": below_ma,
+        "weeks_count": weeks_available,
+    }
+
+    if below_ma:
+        return (
+            FundAlert(
+                code=code,
+                nav=latest_nav,
+                ma_weeks_val=ma_val,
+                ma_weeks=ma_weeks,
+                diff_pct=diff_pct,
+                nav_date=latest_date,
+                weeks_count=weeks_available,
+            ),
+            snapshot,
+        )
+
+    return None, snapshot
 
 
 def evaluate_symbol_signals(
@@ -75,11 +159,9 @@ def evaluate_symbol_signals(
     b_cfg = signal_cfg.get("bottom", {})
     b_reasons: list[str] = []
 
-    # Tiêu chí 1: Quá bán sâu RSI
     if rsi14 <= float(b_cfg.get("rsi_max", 30.0)):
         b_reasons.append(f"1/3 RSI(14) quá bán sâu ({rsi14:.1f})")
 
-    # Tiêu chí 2: Xuyên/chạm dải dưới Bollinger Bands hoặc chiết khấu sâu dưới EMA20
     if bb_pct_b <= float(b_cfg.get("bb_pct_b_max", 0.08)) or ema20_dist_pct <= float(
         b_cfg.get("ema20_discount_pct", -5.0)
     ):
@@ -87,7 +169,6 @@ def evaluate_symbol_signals(
             f"2/3 Giá chạm đáy BB (%B={bb_pct_b:.2f}, cách EMA20 {ema20_dist_pct:+.1f}%)"
         )
 
-    # Tiêu chí 3: Cao trào bán tháo (Vol spike) / Rút chân bắt đáy / Phân kỳ dương RSI
     bull_div = has_bullish_rsi_divergence(ind)
     vol_min = float(b_cfg.get("volume_ratio_min", 1.4))
     wick_min = float(b_cfg.get("min_lower_wick_ratio", 0.30))
@@ -122,11 +203,9 @@ def evaluate_symbol_signals(
     t_cfg = signal_cfg.get("top", {})
     t_reasons: list[str] = []
 
-    # Tiêu chí 1: Quá mua nóng RSI
     if rsi14 >= float(t_cfg.get("rsi_min", 72.0)):
         t_reasons.append(f"1/3 RSI(14) quá mua nóng ({rsi14:.1f})")
 
-    # Tiêu chí 2: Vượt dải trên Bollinger Bands hoặc kéo dãn quá xa EMA20
     if bb_pct_b >= float(t_cfg.get("bb_pct_b_min", 0.95)) or ema20_dist_pct >= float(
         t_cfg.get("ema20_premium_pct", 6.0)
     ):
@@ -134,7 +213,6 @@ def evaluate_symbol_signals(
             f"2/3 Giá kéo dãn vùng đỉnh BB (%B={bb_pct_b:.2f}, cách EMA20 {ema20_dist_pct:+.1f}%)"
         )
 
-    # Tiêu chí 3: Phân phối đỉnh (Vol spike) / Râu nến trên dài / Phân kỳ âm RSI
     bear_div = has_bearish_rsi_divergence(ind)
     t_vol_min = float(t_cfg.get("volume_ratio_min", 1.4))
     t_wick_min = float(t_cfg.get("min_upper_wick_ratio", 0.30))
@@ -173,12 +251,7 @@ def detect_vn_cross_margin_call(
     stock_snapshots: list[dict[str, float]],
     cfg: dict[str, Any],
 ) -> CrossMarginAlert | None:
-    """
-    Phát hiện hiện tượng Call Margin chéo tràn ngập thị trường Chứng khoán Việt Nam:
-      1. Chỉ số VNINDEX hoặc VN30 giảm mạnh vượt ngưỡng.
-      2. Độ rộng giảm sâu / nằm sàn lan rộng sang cả rổ VN30 + nhóm nhạy margin (CK, BĐS, Thép).
-      3. Thanh khoản trung bình tăng vọt (lực bán giải chấp cưỡng bức).
-    """
+    """Phát hiện hiện tượng Call Margin chéo tràn ngập thị trường Chứng khoán Việt Nam."""
     if not stock_snapshots:
         return None
 
@@ -209,7 +282,6 @@ def detect_vn_cross_margin_call(
     )
     volume_triggered = avg_vol_ratio >= min_vol_ratio
 
-    # Kích hoạt khi: (Chỉ số gãy mạnh VÀ độ rộng giảm sàn lan tỏa) HOẶC (độ rộng sàn cực đoan + thanh khoản bán tháo)
     if (index_triggered and breadth_triggered) or (
         floor_breadth_pct >= min_floor_breadth * 1.4 and volume_triggered
     ):
@@ -249,11 +321,7 @@ def detect_crypto_cross_margin_call(
     tickers_24h: dict[str, dict[str, float]],
     cfg: dict[str, Any],
 ) -> CrossMarginAlert | None:
-    """
-    Phát hiện đợt thanh lý hàng loạt / Call Margin chéo (Liquidation Cascade) trên Crypto Binance:
-      1. BTC sập mạnh theo nến 1h hoặc trong 24h.
-      2. Phần lớn rổ Altcoin đồng loạt bị xả sâu kèm khối lượng đột biến.
-    """
+    """Phát hiện đợt thanh lý hàng loạt / Call Margin chéo (Liquidation Cascade) trên Crypto Binance."""
     if not coin_snapshots:
         return None
 

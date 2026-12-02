@@ -1,5 +1,5 @@
 # ==============================================================================
-# CẤU HÌNH BOT CẢNH BÁO CHỨNG KHOÁN VIỆT NAM & CRYPTO (3/3 ĐỈNH/ĐÁY & CALL MARGIN)
+# CẤU HÌNH BOT CẢNH BÁO CHỨNG KHOÁN VIỆT NAM, CRYPTO & CHỨNG CHỈ QUỸ MỞ
 # ==============================================================================
 
 timezone: "Asia/Ho_Chi_Minh"
@@ -8,6 +8,7 @@ timezone: "Asia/Ho_Chi_Minh"
 cooldown:
   symbol_alert_minutes: 180        # 3 giờ cho tín hiệu 3/3 Đỉnh hoặc 3/3 Đáy
   market_margin_call_minutes: 90   # 1.5 giờ cho cảnh báo Call Margin chéo toàn thị trường
+  fund_alert_minutes: 1440         # 24 giờ cho cảnh báo CCQ dưới MA100 tuần (NAV cập nhật theo ngày)
 
 # Bản tin "Điểm danh" hằng ngày lúc 15:10 chiều (GMT+7) xác nhận bot vẫn đang sống
 daily_heartbeat:
@@ -20,6 +21,15 @@ daily_heartbeat:
     - code: "VNMID"
       label: "VNMidcap"
   crypto_symbol: "BTCUSDT"
+
+# Cấu hình Chứng chỉ quỹ mở Việt Nam (cảnh báo khi NAV < trung bình 100 tuần)
+mutual_funds:
+  enabled: true
+  ma_weeks: 100                    # Đường trung bình động 100 tuần (SMA 100W)
+  watchlist:
+    - "VCBF-BCF"                   # Quỹ Đầu tư Cổ phiếu Hàng đầu VCBF
+    - "VCBF-MGF"                   # Quỹ Đầu tư Cổ phiếu Tăng trưởng VCBF-MGF
+    - "VMEEF"                      # Quỹ Đầu tư Cổ phiếu Kinh tế Hiện đại VinaCapital
 
 # Cấu hình Chứng khoán Việt Nam
 vn_stock:
