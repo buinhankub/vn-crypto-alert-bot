@@ -25,9 +25,11 @@ from bot.notifier import (
     send_telegram_message,
 )
 from bot.signals import (
+    CorporateMarginAlert,
     CrossMarginAlert,
     FundAlert,
     SymbolAlert,
+    detect_corporate_cross_margin_call,
     detect_crypto_cross_margin_call,
     detect_vn_cross_margin_call,
     evaluate_fund_ma_signal,
@@ -46,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 def scan_vn_market(
     config: dict[str, Any], session: requests.Session
-) -> tuple[list[SymbolAlert], list[CrossMarginAlert]]:
+) -> tuple[list[SymbolAlert], list[CrossMarginAlert], list[CorporateMarginAlert]]:
     vn_cfg = config.get("vn_stock", {})
     watchlist: list[str] = vn_cfg.get("watchlist", [])
     indices: list[str] = vn_cfg.get("indices", ["VNINDEX", "VN30"])
@@ -54,10 +56,11 @@ def scan_vn_market(
     lookback_days: int = int(vn_cfg.get("lookback_days", 120))
     sig_cfg = vn_cfg.get("signals", {})
     cm_cfg = vn_cfg.get("cross_margin_call", {})
+    corp_cfg = vn_cfg.get("corporate_cross_margin", {})
 
     symbol_alerts: list[SymbolAlert] = []
-    stock_snapshots: list[dict[str, float]] = []
-    index_snapshots: dict[str, dict[str, float]] = {}
+    stock_snapshots: list[dict[str, Any]] = []
+    index_snapshots: dict[str, dict[str, Any]] = {}
 
     logger.info("Bắt đầu quét Chứng khoán Việt Nam (%d mã + %d chỉ số)...", len(watchlist), len(indices))
 
@@ -84,14 +87,20 @@ def scan_vn_market(
     if cm:
         cross_alerts.append(cm)
 
+    corporate_alerts: list[CorporateMarginAlert] = []
+    corp = detect_corporate_cross_margin_call(stock_snapshots, corp_cfg)
+    if corp:
+        corporate_alerts.append(corp)
+
     logger.info(
-        "Hoàn tất quét CKVN: lấy được %d/%d mã | %d tín hiệu 3/3 | %d cảnh báo Call Margin chéo.",
+        "Hoàn tất quét CKVN: lấy được %d/%d mã | %d tín hiệu 3/3 | %d Call Margin toàn TT | %d Call Margin cấp DN.",
         len(stock_snapshots),
         len(watchlist),
         len(symbol_alerts),
         len(cross_alerts),
+        len(corporate_alerts),
     )
-    return symbol_alerts, cross_alerts
+    return symbol_alerts, cross_alerts, corporate_alerts
 
 
 def scan_crypto_market(
@@ -105,7 +114,7 @@ def scan_crypto_market(
     cm_cfg = cr_cfg.get("cross_margin_call", {})
 
     symbol_alerts: list[SymbolAlert] = []
-    coin_snapshots: list[dict[str, float]] = []
+    coin_snapshots: list[dict[str, Any]] = []
 
     logger.info("Bắt đầu quét Crypto Binance 24/7 (%d cặp coin, khung %s)...", len(watchlist), timeframe)
     tickers_24h = fetch_binance_24h_tickers(watchlist, session=session)
@@ -230,7 +239,6 @@ def run_daily_heartbeat(
             "rsi14": float(last_btc["rsi14"]),
         }
 
-    # Nếu chưa có snapshot CCQ (khi chạy riêng --send-heartbeat), lấy luôn để hiển thị trong bản tin 15:10
     if fund_snapshots is None and config.get("mutual_funds", {}).get("enabled", True):
         _, fund_snapshots = scan_mutual_funds(config, session)
 
@@ -249,7 +257,7 @@ def run_daily_heartbeat(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Bot tự động cảnh báo 3/3 Đỉnh/Đáy, Call Margin chéo & CCQ dưới MA100 tuần."
+        description="Bot tự động cảnh báo 3/3 Đỉnh/Đáy, Call Margin chéo (toàn TT & cấp DN) và CCQ."
     )
     parser.add_argument("--config", default="config.yaml", help="Đường dẫn tới tệp config.yaml")
     parser.add_argument("--dry-run", action="store_true", help="Chạy thử, chỉ in log không gửi Telegram")
@@ -282,14 +290,15 @@ def main() -> int:
         msg = (
             f"<b>✅ KẾT NỐI BOT THÀNH CÔNG</b>\n"
             f"Thời gian VN: <i>{now_vn.strftime('%H:%M:%S %d/%m/%Y')}</i>\n"
-            f"Bot đã sẵn sàng quét Chứng khoán VN, Crypto Binance (24/7), "
-            f"CCQ dưới MA100 tuần và điểm danh hằng ngày lúc 15:10!"
+            f"Bot đã sẵn sàng quét Chứng khoán VN (3/3 Đỉnh/Đáy, Call Margin toàn TT &amp; cấp DN), "
+            f"Crypto Binance (24/7), CCQ và điểm danh hằng ngày lúc 15:10!"
         )
         ok = send_telegram_message(msg, dry_run=args.dry_run)
         return 0 if ok else 1
 
     all_symbol_alerts: list[SymbolAlert] = []
     all_cross_alerts: list[CrossMarginAlert] = []
+    all_corporate_alerts: list[CorporateMarginAlert] = []
     all_fund_alerts: list[FundAlert] = []
     fund_snapshots: list[dict[str, Any]] | None = None
     heartbeat_ok = True
@@ -305,9 +314,10 @@ def main() -> int:
         # 1. Quét Chứng khoán VN (chỉ trong giờ giao dịch T2–T6 hoặc khi có --force-vn)
         if config.get("vn_stock", {}).get("enabled", True):
             if args.force_vn or is_vn_trading_time(config, now_vn):
-                vn_syms, vn_cm = scan_vn_market(config, session)
+                vn_syms, vn_cm, vn_corp = scan_vn_market(config, session)
                 all_symbol_alerts.extend(vn_syms)
                 all_cross_alerts.extend(vn_cm)
+                all_corporate_alerts.extend(vn_corp)
             else:
                 logger.info(
                     "Hiện là %s (ngoài phiên giao dịch CKVN) — bỏ qua CKVN, tiếp tục quét Crypto & CCQ.",
@@ -320,7 +330,7 @@ def main() -> int:
             all_symbol_alerts.extend(cr_syms)
             all_cross_alerts.extend(cr_cm)
 
-        # 3. Quét Chứng chỉ quỹ mở (VCBF-BCF, VCBF-MGF, VMEEF...) so với MA100 tuần
+        # 3. Quét Chứng chỉ quỹ mở (VCBF-BCF, VCBF-MGF, VMEEF...)
         if config.get("mutual_funds", {}).get("enabled", True):
             fund_alerts, fund_snapshots = scan_mutual_funds(config, session)
             all_fund_alerts.extend(fund_alerts)
@@ -340,6 +350,7 @@ def main() -> int:
     cd_cfg = config.get("cooldown", {})
     sym_cd = int(cd_cfg.get("symbol_alert_minutes", 180))
     cm_cd = int(cd_cfg.get("market_margin_call_minutes", 90))
+    corp_cd = int(cd_cfg.get("corporate_margin_call_minutes", 180))
     fund_cd = int(cd_cfg.get("fund_alert_minutes", 1440))
 
     fresh_symbols: list[SymbolAlert] = []
@@ -358,6 +369,14 @@ def main() -> int:
         else:
             logger.info("Bỏ qua %s (đang trong thời gian cooldown %d phút).", key, cm_cd)
 
+    fresh_corporate: list[CorporateMarginAlert] = []
+    for corp in all_corporate_alerts:
+        key = "VN:CORPORATE_CROSS_MARGIN:" + ",".join(corp.affected_symbols[:5])
+        if state.can_send(key, corp_cd):
+            fresh_corporate.append(corp)
+        else:
+            logger.info("Bỏ qua %s (đang trong thời gian cooldown %d phút).", key, corp_cd)
+
     fresh_funds: list[FundAlert] = []
     for fa in all_fund_alerts:
         key = f"FUND:{fa.code}:BELOW_MA{fa.ma_weeks}W"
@@ -368,9 +387,13 @@ def main() -> int:
 
     # 6. Gửi Telegram nếu có tín hiệu mới
     alerts_ok = True
-    if fresh_symbols or fresh_cross or fresh_funds:
+    if fresh_symbols or fresh_cross or fresh_corporate or fresh_funds:
         message = build_telegram_message(
-            now_vn, fresh_cross, fresh_symbols, fund_alerts=fresh_funds
+            now_vn,
+            fresh_cross,
+            fresh_symbols,
+            fund_alerts=fresh_funds,
+            corporate_alerts=fresh_corporate,
         )
         alerts_ok = send_telegram_message(message, dry_run=args.dry_run)
         if alerts_ok and not args.dry_run:
@@ -378,6 +401,8 @@ def main() -> int:
                 state.mark_sent(f"{a.market}:{a.symbol}:{a.alert_type}")
             for c in fresh_cross:
                 state.mark_sent(f"{c.market}:CROSS_MARGIN_CALL")
+            for corp in fresh_corporate:
+                state.mark_sent("VN:CORPORATE_CROSS_MARGIN:" + ",".join(corp.affected_symbols[:5]))
             for fa in fresh_funds:
                 state.mark_sent(f"FUND:{fa.code}:BELOW_MA{fa.ma_weeks}W")
     else:

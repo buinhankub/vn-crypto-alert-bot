@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from bot.signals import CrossMarginAlert, FundAlert, SymbolAlert
+from bot.signals import CorporateMarginAlert, CrossMarginAlert, FundAlert, SymbolAlert
 
 logger = logging.getLogger(__name__)
 
@@ -60,23 +60,25 @@ def build_heartbeat_message(
         lines.append("• ⚠️ Chưa có dữ liệu chỉ số VN")
 
     if fund_items:
+        ma_label = int(fund_items[0].get("ma_weeks", 100))
         lines.append("")
-        lines.append("<b>🏦 Chứng chỉ quỹ mở (so với MA100 tuần):</b>")
+        lines.append(f"<b>🏦 Chứng chỉ quỹ mở (so với MA{ma_label} tuần):</b>")
         for f in fund_items:
             code = html.escape(str(f["code"]))
+            w = int(f.get("ma_weeks", ma_label))
             if not f.get("ok"):
                 lines.append(f"• ⚠️ <b>{code}</b>: tạm không lấy được NAV từ Fmarket")
             elif f.get("ma_val") is None:
                 lines.append(
                     f"• ℹ️ <b>{code}</b>: NAV <b>{float(f['nav']):,.2f}đ</b> "
-                    f"(mới có {f.get('weeks_count', 0)}/{f.get('ma_weeks', 100)} tuần dữ liệu)"
+                    f"(mới có {f.get('weeks_count', 0)}/{w} tuần dữ liệu)"
                 )
             else:
                 below = bool(f.get("below_ma"))
-                badge = "🔔 <b>DƯỚI MA100W</b>" if below else "✅ Trên MA100W"
+                badge = f"🔔 <b>DƯỚI MA{w}W</b>" if below else f"✅ Trên MA{w}W"
                 lines.append(
                     f"• <b>{code}</b>: <b>{float(f['nav']):,.2f}đ</b> "
-                    f"| MA100W: {float(f['ma_val']):,.2f}đ ({float(f['diff_pct']):+.2f}%) — {badge}"
+                    f"| MA{w}W: {float(f['ma_val']):,.2f}đ ({float(f['diff_pct']):+.2f}%) — {badge}"
                 )
 
     lines.append("")
@@ -94,8 +96,8 @@ def build_heartbeat_message(
     fund_count = len(fund_items) if fund_items else 0
     lines.append("")
     lines.append(
-        f"📡 <i>Đang giám sát {vn_watch_count} mã CKVN, {crypto_watch_count} coin Crypto "
-        f"&amp; {fund_count} CCQ mở.</i>"
+        f"📡 <i>Đang giám sát {vn_watch_count} mã CKVN (3/3 Đỉnh/Đáy, Call Margin toàn TT &amp; cấp DN), "
+        f"{crypto_watch_count} coin Crypto &amp; {fund_count} CCQ mở.</i>"
     )
     return "\n".join(lines)
 
@@ -105,6 +107,7 @@ def build_telegram_message(
     cross_margin_alerts: list[CrossMarginAlert],
     symbol_alerts: list[SymbolAlert],
     fund_alerts: list[FundAlert] | None = None,
+    corporate_alerts: list[CorporateMarginAlert] | None = None,
 ) -> str:
     """Tạo nội dung HTML gọn gàng, dễ đọc nhanh trên thông báo đẩy điện thoại."""
     ts_str = now_vn.strftime("%H:%M %d/%m/%Y (GMT+7)")
@@ -120,10 +123,28 @@ def build_telegram_message(
         if cm.affected_symbols:
             lines.append(f"• <b>Giảm mạnh nhất:</b> {html.escape(', '.join(cm.affected_symbols))}")
 
-    # 2. Cảnh báo Chứng chỉ quỹ mở dưới giá trung bình 100 tuần (MA100W)
+    # 2. Cảnh báo Call Margin chéo CẤP DOANH NGHIỆP (giải chấp kho / cổ đông lớn / hệ sinh thái)
+    if corporate_alerts:
+        for corp in corporate_alerts:
+            icon = "🏢🚨" if corp.severity == "KHẨN CẤP" else "🏢⚠️"
+            lines.append("")
+            lines.append(f"{icon} <b>[{corp.severity}] {html.escape(corp.headline)}</b>")
+            if corp.ecosystems_hit:
+                lines.append("<b>⚠️ Hệ sinh thái / Nhóm bị bán chéo lan truyền:</b>")
+                for eco in corp.ecosystems_hit:
+                    lines.append(f"• {html.escape(eco)}")
+            lines.append("<b>Chi tiết mã chịu áp lực giải chấp cấp doanh nghiệp:</b>")
+            for case in corp.cases:
+                lines.append(f"• {html.escape(case)}")
+            lines.append(
+                "<i>→ Lưu ý rủi ro CTCK bán giải chấp chéo sang cổ phiếu cơ bản/trụ khác khi mã chính mất thanh khoản.</i>"
+            )
+
+    # 3. Cảnh báo Chứng chỉ quỹ mở dưới giá trung bình N tuần (mặc định MA100W)
     if fund_alerts:
+        ma_w = fund_alerts[0].ma_weeks
         lines.append("")
-        lines.append(f"🏦 <b>CCQ ĐANG DƯỚI GIÁ TRUNG BÌNH 100 TUẦN ({len(fund_alerts)} quỹ)</b>")
+        lines.append(f"🏦 <b>CCQ ĐANG DƯỚI GIÁ TRUNG BÌNH {ma_w} TUẦN ({len(fund_alerts)} quỹ)</b>")
         for fa in fund_alerts:
             lines.append(
                 f"• <b>{html.escape(fa.code)}</b> — NAV: <b>{fa.nav:,.2f}đ</b> (ngày {html.escape(fa.nav_date)})"
@@ -133,7 +154,7 @@ def build_telegram_message(
                 f"Chiết khấu: <b>{fa.diff_pct:+.2f}%</b> dưới MA{fa.ma_weeks}W"
             )
 
-    # 3. Nhóm tín hiệu 3/3 Đáy & 3/3 Đỉnh
+    # 4. Nhóm tín hiệu 3/3 Đáy & 3/3 Đỉnh
     bottoms = [a for a in symbol_alerts if a.alert_type == "BOTTOM_3_3"]
     tops = [a for a in symbol_alerts if a.alert_type == "TOP_3_3"]
 

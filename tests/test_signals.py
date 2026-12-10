@@ -1,4 +1,4 @@
-"""Kiểm thử đơn vị cho bộ tín hiệu 3/3 Đáy, 3/3 Đỉnh, Call Margin chéo, CCQ dưới MA100 tuần và điểm danh 15:10."""
+"""Kiểm thử đơn vị cho 3/3 Đáy/Đỉnh, Call Margin chéo (toàn TT & cấp DN), CCQ MA100W và điểm danh 15:10."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from bot.config import is_heartbeat_window, is_vn_trading_time, load_config
 from bot.fund_data import normalize_fund_code
 from bot.notifier import build_heartbeat_message, build_telegram_message
 from bot.signals import (
+    detect_corporate_cross_margin_call,
     detect_crypto_cross_margin_call,
     detect_vn_cross_margin_call,
     evaluate_fund_ma_signal,
@@ -82,12 +83,10 @@ class TestMarketAlertBot(unittest.TestCase):
         self.assertEqual(len(alert.reasons), 3)
 
     def test_fund_ma100_weekly_signal(self) -> None:
-        # Kiểm tra chuẩn hóa mã hay gõ nhầm
         self.assertEqual(normalize_fund_code("VBCF-BCF"), "VCBF-BCF")
         self.assertEqual(normalize_fund_code("VBCF-MGF"), "VCBF-MGF")
         self.assertEqual(normalize_fund_code("vmeef"), "VMEEF")
 
-        # Tạo 110 tuần dữ liệu (giá đi ngang 40,000đ rồi 2 tuần cuối giảm xuống 36,000đ < MA100W)
         dates = pd.date_range("2024-01-05", periods=110, freq="W-FRI")
         navs_below = [40_000.0] * 108 + [37_500.0, 36_000.0]
         df_below = pd.DataFrame({"date": dates, "nav": navs_below})
@@ -99,13 +98,84 @@ class TestMarketAlertBot(unittest.TestCase):
         self.assertLess(alert.diff_pct, 0.0)
         self.assertEqual(alert.ma_weeks, 100)
 
-        # Trường hợp giá đang trên MA100 tuần -> không phát cảnh báo
         navs_above = [40_000.0] * 108 + [42_000.0, 44_500.0]
         df_above = pd.DataFrame({"date": dates, "nav": navs_above})
         alert_none, snap_above = evaluate_fund_ma_signal("VMEEF", df_above, ma_weeks=100)
         self.assertIsNone(alert_none)
         self.assertFalse(snap_above["below_ma"])
         self.assertGreater(snap_above["diff_pct"], 0.0)
+
+    def test_corporate_cross_margin_call_detector(self) -> None:
+        corp_cfg = self.cfg["vn_stock"]["corporate_cross_margin"]
+        # Kịch bản 1: NVL nhốt sàn trắng bên mua 2 phiên liên tiếp + PDR giảm sâu cùng hệ sinh thái BĐS
+        snapshots_crisis = [
+            {
+                "symbol": "NVL",
+                "price": 11.2,
+                "pct_change": -6.8,
+                "pct_change_5d": -18.5,
+                "consecutive_severe_days": 2,
+                "consecutive_floor_days": 2,
+                "vol_ratio": 0.28,
+            },
+            {
+                "symbol": "PDR",
+                "price": 18.4,
+                "pct_change": -6.5,
+                "pct_change_5d": -16.2,
+                "consecutive_severe_days": 2,
+                "consecutive_floor_days": 1,
+                "vol_ratio": 2.6,
+            },
+            {
+                "symbol": "VCB",
+                "price": 91.0,
+                "pct_change": -0.5,
+                "pct_change_5d": -1.2,
+                "consecutive_severe_days": 0,
+                "consecutive_floor_days": 0,
+                "vol_ratio": 1.0,
+            },
+        ]
+        corp_alert = detect_corporate_cross_margin_call(snapshots_crisis, corp_cfg)
+        self.assertIsNotNone(corp_alert)
+        assert corp_alert is not None
+        self.assertEqual(corp_alert.severity, "KHẨN CẤP")
+        self.assertTrue(len(corp_alert.ecosystems_hit) >= 1)
+        self.assertIn("NVL", corp_alert.affected_symbols)
+        self.assertIn("PDR", corp_alert.affected_symbols)
+
+        msg = build_telegram_message(
+            datetime(2026, 12, 10, 14, 15, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh")),
+            [],
+            [],
+            corporate_alerts=[corp_alert],
+        )
+        self.assertIn("CALL MARGIN CHÉO CẤP DOANH NGHIỆP", msg)
+        self.assertIn("nhốt sàn trắng bên mua", msg)
+
+        # Kịch bản 2: Thị trường bình thường -> không cảnh báo
+        snapshots_normal = [
+            {
+                "symbol": "NVL",
+                "price": 12.0,
+                "pct_change": -1.2,
+                "pct_change_5d": -2.0,
+                "consecutive_severe_days": 0,
+                "consecutive_floor_days": 0,
+                "vol_ratio": 0.9,
+            },
+            {
+                "symbol": "VCB",
+                "price": 92.0,
+                "pct_change": 0.4,
+                "pct_change_5d": 1.0,
+                "consecutive_severe_days": 0,
+                "consecutive_floor_days": 0,
+                "vol_ratio": 1.1,
+            },
+        ]
+        self.assertIsNone(detect_corporate_cross_margin_call(snapshots_normal, corp_cfg))
 
     def test_vn_cross_margin_call_detector(self) -> None:
         idx_snaps = {
@@ -155,9 +225,9 @@ class TestMarketAlertBot(unittest.TestCase):
     def test_heartbeat_message_and_cooldown(self) -> None:
         tz = ZoneInfo("Asia/Ho_Chi_Minh")
         fund_snaps = [
-            {"code": "VCBF-BCF", "ok": True, "nav": 36200.0, "ma_val": 38500.0, "ma_weeks": 100, "diff_pct": -5.97, "below_ma": True},
-            {"code": "VCBF-MGF", "ok": True, "nav": 14500.0, "ma_val": 13900.0, "ma_weeks": 100, "diff_pct": 4.32, "below_ma": False},
-            {"code": "VMEEF", "ok": True, "nav": 15200.0, "ma_val": 15800.0, "ma_weeks": 100, "diff_pct": -3.80, "below_ma": True},
+            {"code": "VCBF-BCF", "ok": True, "nav": 36200.0, "ma_val": 38500.0, "ma_weeks": 200, "diff_pct": -5.97, "below_ma": True},
+            {"code": "VCBF-MGF", "ok": True, "nav": 14500.0, "ma_val": 13900.0, "ma_weeks": 200, "diff_pct": 4.32, "below_ma": False},
+            {"code": "VMEEF", "ok": True, "nav": 15200.0, "ma_val": None, "ma_weeks": 200, "weeks_count": 185, "diff_pct": None, "below_ma": False},
         ]
         hb_msg = build_heartbeat_message(
             datetime(2026, 11, 30, 15, 10, tzinfo=tz),
@@ -170,20 +240,17 @@ class TestMarketAlertBot(unittest.TestCase):
             15,
             fund_items=fund_snaps,
         )
-        for token in ("VN-Index", "VNMidcap", "BTC/USDT", "VCBF-BCF", "VCBF-MGF", "VMEEF", "DƯỚI MA100W"):
+        for token in ("VN-Index", "VNMidcap", "BTC/USDT", "VCBF-BCF", "VCBF-MGF", "VMEEF", "DƯỚI MA200W"):
             self.assertIn(token, hb_msg)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             st = AlertState(Path(tmpdir) / "alert_state.json")
-            t0 = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
+            t0 = datetime.now(timezone.utc) - timedelta(hours=1)
             self.assertTrue(st.can_send("FUND:VCBF-BCF:BELOW_MA100W", 1440, now=t0))
             st.mark_sent("FUND:VCBF-BCF:BELOW_MA100W", now=t0)
             st.save()
             self.assertFalse(st.can_send("FUND:VCBF-BCF:BELOW_MA100W", 1440, now=t0 + timedelta(hours=12)))
             self.assertTrue(st.can_send("FUND:VCBF-BCF:BELOW_MA100W", 1440, now=t0 + timedelta(hours=25)))
-
-        msg = build_telegram_message(datetime(2026, 11, 30, 14, 15, tzinfo=tz), [], [])
-        self.assertIn("CẢNH BÁO THỊ TRƯỜNG TỰ ĐỘNG", msg)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Bộ phân tích tín hiệu 3/3 Vùng Đáy, 3/3 Vùng Đỉnh, Call Margin Chéo và CCQ dưới MA100 tuần."""
+"""Bộ phân tích tín hiệu 3/3 Đáy/Đỉnh, Call Margin chéo (toàn thị trường & cấp doanh nghiệp) và CCQ dưới MA100 tuần."""
 
 from __future__ import annotations
 
@@ -38,13 +38,22 @@ class CrossMarginAlert:
 
 
 @dataclass
+class CorporateMarginAlert:
+    severity: str         # "CAO" hoặc "KHẨN CẤP"
+    headline: str
+    ecosystems_hit: list[str] = field(default_factory=list)
+    cases: list[str] = field(default_factory=list)
+    affected_symbols: list[str] = field(default_factory=list)
+
+
+@dataclass
 class FundAlert:
     code: str             # VCBF-BCF, VCBF-MGF, VMEEF
     nav: float
     ma_weeks_val: float
     ma_weeks: int
     diff_pct: float       # % chênh lệch NAV so với MA100 tuần (âm là đang dưới MA100W)
-    nav_date: str         # YYYY-MM-DD
+    nav_date: str         # DD/MM/YYYY
     weeks_count: int      # Số tuần dữ liệu thực tế dùng để tính
 
 
@@ -71,7 +80,6 @@ def evaluate_fund_ma_signal(
     latest_nav = float(work["nav"].iloc[-1])
     latest_date = work["date"].iloc[-1].strftime("%d/%m/%Y")
 
-    # Chuẩn hóa về khung tuần (giá đóng cửa cuối tuần W-FRI) để tính MA100 tuần chuẩn xác
     weekly = work.set_index("date")["nav"].resample("W-FRI").last().dropna()
     weeks_available = len(weekly)
 
@@ -121,12 +129,21 @@ def evaluate_fund_ma_signal(
     return None, snapshot
 
 
+def _count_consecutive_drops(pct_series: pd.Series, threshold: float) -> int:
+    count = 0
+    for val in reversed(pct_series.tolist()):
+        if pd.isna(val) or float(val) > threshold:
+            break
+        count += 1
+    return count
+
+
 def evaluate_symbol_signals(
     market: str,
     symbol: str,
     df: pd.DataFrame,
     signal_cfg: dict[str, Any],
-) -> tuple[SymbolAlert | None, dict[str, float] | None]:
+) -> tuple[SymbolAlert | None, dict[str, Any] | None]:
     """
     Đánh giá 1 mã cổ phiếu/coin theo bộ 3/3 tiêu chí Vùng Đáy hoặc 3/3 tiêu chí Vùng Đỉnh.
     Trả về (SymbolAlert hoặc None, snapshot số liệu mới nhất để phục vụ quét Call Margin chéo).
@@ -145,10 +162,22 @@ def evaluate_symbol_signals(
     lower_wick = float(last["lower_wick_ratio"])
     upper_wick = float(last["upper_wick_ratio"])
 
-    snapshot = {
+    # Bổ sung thống kê chuỗi rơi sâu phục vụ phát hiện Call Margin chéo cấp doanh nghiệp
+    pct_5d = 0.0
+    if len(ind) >= 6:
+        base_close = float(ind["close"].iloc[-6])
+        if base_close > 0:
+            pct_5d = ((price - base_close) / base_close) * 100.0
+    consec_severe = _count_consecutive_drops(ind["pct_change"], -5.0)
+    consec_floor = _count_consecutive_drops(ind["pct_change"], -6.2)
+
+    snapshot: dict[str, Any] = {
         "symbol": symbol,
         "price": price,
         "pct_change": pct_change,
+        "pct_change_5d": pct_5d,
+        "consecutive_severe_days": consec_severe,
+        "consecutive_floor_days": consec_floor,
         "rsi14": rsi14,
         "bb_pct_b": bb_pct_b,
         "ema20_dist_pct": ema20_dist_pct,
@@ -246,9 +275,98 @@ def evaluate_symbol_signals(
     return None, snapshot
 
 
+def detect_corporate_cross_margin_call(
+    stock_snapshots: list[dict[str, Any]],
+    cfg: dict[str, Any],
+) -> CorporateMarginAlert | None:
+    """
+    Phát hiện hiện tượng CALL MARGIN CHÉO CẤP DOANH NGHIỆP (giải chấp cổ phiếu cầm cố của lãnh đạo,
+    cổ đông lớn, kho margin và hiệu ứng bán chéo lan truyền trong cùng hệ sinh thái doanh nghiệp):
+      1. Nhốt sàn tắt thanh khoản ("trắng bên mua"): nằm sàn (<= floor_drop_pct) kèm Vol <= 0.45x MA20.
+      2. Giảm sâu / nằm sàn nhiều phiên liên tiếp (>= 2 phiên liên tiếp).
+      3. Rơi thốc 5 phiên (<= -14%) kèm thanh khoản xả giải chấp đột biến (>= 2.2x MA20).
+      4. Lan truyền hệ sinh thái: >= 2 mã trong cùng 1 hệ sinh thái/nhóm nhạy cầm cố đồng loạt bị giải chấp.
+    """
+    if not stock_snapshots or not cfg.get("enabled", True):
+        return None
+
+    floor_th = float(cfg.get("floor_drop_pct", -6.2))
+    severe_th = float(cfg.get("severe_drop_pct", -5.0))
+    min_consec = int(cfg.get("min_consecutive_drop_days", 2))
+    crash_5d_th = float(cfg.get("five_day_crash_pct", -14.0))
+    illiquid_vol_max = float(cfg.get("illiquid_vol_ratio_max", 0.45))
+    forced_vol_min = float(cfg.get("forced_sell_vol_ratio_min", 2.2))
+    ecosystems: dict[str, list[str]] = cfg.get("ecosystems", {})
+
+    triggered_map: dict[str, dict[str, Any]] = {}
+    cases: list[str] = []
+
+    for s in stock_snapshots:
+        sym = str(s["symbol"]).upper()
+        chg = float(s.get("pct_change", 0.0))
+        chg_5d = float(s.get("pct_change_5d", 0.0))
+        vol_r = float(s.get("vol_ratio", 1.0))
+        consec_sev = int(s.get("consecutive_severe_days", 0))
+        consec_flr = int(s.get("consecutive_floor_days", 0))
+
+        tags: list[str] = []
+        # Dấu hiệu A: Nhốt sàn tắt thanh khoản (trắng bên mua -> nguy cơ CTCK bán chéo sang mã khác cực cao)
+        if chg <= floor_th and vol_r <= illiquid_vol_max:
+            tags.append(f"nhốt sàn trắng bên mua (Vol {vol_r:.2f}x MA20)")
+
+        # Dấu hiệu B: Giảm sàn / giảm sâu liên tiếp nhiều phiên
+        if consec_flr >= min_consec:
+            tags.append(f"nằm sàn {consec_flr} phiên liên tiếp")
+        elif consec_sev >= min_consec:
+            tags.append(f"giảm sâu {consec_sev} phiên liên tiếp")
+
+        # Dấu hiệu C: Rơi thốc 5 phiên kèm phiên xả giải chấp đột biến
+        if chg <= severe_th and chg_5d <= crash_5d_th and vol_r >= forced_vol_min:
+            tags.append(f"xả giải chấp mạnh (5 phiên {chg_5d:+.1f}%, Vol {vol_r:.2f}x MA20)")
+
+        if tags:
+            triggered_map[sym] = s
+            cases.append(f"{sym} ({chg:+.1f}%): " + "; ".join(tags))
+
+    if not triggered_map:
+        return None
+
+    # Kiểm tra hiệu ứng lan truyền bán chéo theo từng hệ sinh thái / nhóm nhạy cầm cố
+    snap_by_sym = {str(s["symbol"]).upper(): s for s in stock_snapshots}
+    ecosystems_hit: list[str] = []
+    for eco_name, members in ecosystems.items():
+        members_upper = [str(m).upper() for m in members]
+        severe_members = [
+            m
+            for m in members_upper
+            if m in snap_by_sym and float(snap_by_sym[m].get("pct_change", 0.0)) <= severe_th
+        ]
+        # Nếu có ít nhất 1 mã trong hệ sinh thái đạt dấu hiệu giải chấp VÀ >= 2 mã cùng hệ sinh thái rơi sâu
+        if len(severe_members) >= 2 and any(m in triggered_map for m in severe_members):
+            detail = ", ".join(
+                f"{m} ({float(snap_by_sym[m]['pct_change']):+.1f}%)" for m in severe_members
+            )
+            ecosystems_hit.append(f"{eco_name}: {detail}")
+
+    severity = "KHẨN CẤP" if (ecosystems_hit or len(triggered_map) >= 2) else "CAO"
+    headline = (
+        f"CALL MARGIN CHÉO CẤP DOANH NGHIỆP — LAN TRUYỀN HỆ SINH THÁI ({len(triggered_map)} mã)"
+        if ecosystems_hit
+        else f"CẢNH BÁO CALL MARGIN / GIẢI CHẤP CẤP DOANH NGHIỆP ({len(triggered_map)} mã)"
+    )
+
+    return CorporateMarginAlert(
+        severity=severity,
+        headline=headline,
+        ecosystems_hit=ecosystems_hit,
+        cases=cases[:10],
+        affected_symbols=sorted(triggered_map.keys()),
+    )
+
+
 def detect_vn_cross_margin_call(
-    index_snapshots: dict[str, dict[str, float]],
-    stock_snapshots: list[dict[str, float]],
+    index_snapshots: dict[str, dict[str, Any]],
+    stock_snapshots: list[dict[str, Any]],
     cfg: dict[str, Any],
 ) -> CrossMarginAlert | None:
     """Phát hiện hiện tượng Call Margin chéo tràn ngập thị trường Chứng khoán Việt Nam."""
@@ -263,17 +381,17 @@ def detect_vn_cross_margin_call(
     min_vol_ratio = float(cfg.get("min_avg_volume_ratio", 1.35))
 
     total = len(stock_snapshots)
-    heavy_drops = [s for s in stock_snapshots if s["pct_change"] <= heavy_th]
-    near_floors = [s for s in stock_snapshots if s["pct_change"] <= floor_th]
+    heavy_drops = [s for s in stock_snapshots if float(s["pct_change"]) <= heavy_th]
+    near_floors = [s for s in stock_snapshots if float(s["pct_change"]) <= floor_th]
     heavy_breadth_pct = (len(heavy_drops) / total) * 100.0
     floor_breadth_pct = (len(near_floors) / total) * 100.0
-    avg_vol_ratio = sum(s["vol_ratio"] for s in stock_snapshots) / total
+    avg_vol_ratio = sum(float(s["vol_ratio"]) for s in stock_snapshots) / total
 
     worst_index_name = ""
     worst_index_drop = 0.0
     for idx_name, snap in index_snapshots.items():
-        if snap["pct_change"] < worst_index_drop:
-            worst_index_drop = snap["pct_change"]
+        if float(snap["pct_change"]) < worst_index_drop:
+            worst_index_drop = float(snap["pct_change"])
             worst_index_name = idx_name
 
     index_triggered = worst_index_drop <= idx_drop_th if index_snapshots else False
@@ -293,7 +411,7 @@ def detect_vn_cross_margin_call(
         metrics = []
         for idx_name, snap in index_snapshots.items():
             metrics.append(
-                f"{idx_name}: {snap['price']:,.2f} ({snap['pct_change']:+.2f}%)"
+                f"{idx_name}: {float(snap['price']):,.2f} ({float(snap['pct_change']):+.2f}%)"
             )
         metrics.append(
             f"Giảm sâu (≤{heavy_th:.1f}%): {len(heavy_drops)}/{total} mã ({heavy_breadth_pct:.0f}%)"
@@ -303,8 +421,8 @@ def detect_vn_cross_margin_call(
         )
         metrics.append(f"Thanh khoản bán tháo bình quân: {avg_vol_ratio:.2f}x MA20")
 
-        worst_sorted = sorted(stock_snapshots, key=lambda x: x["pct_change"])[:8]
-        affected = [f"{s['symbol']} ({s['pct_change']:+.1f}%)" for s in worst_sorted]
+        worst_sorted = sorted(stock_snapshots, key=lambda x: float(x["pct_change"]))[:8]
+        affected = [f"{s['symbol']} ({float(s['pct_change']):+.1f}%)" for s in worst_sorted]
 
         return CrossMarginAlert(
             market="VN",
@@ -317,7 +435,7 @@ def detect_vn_cross_margin_call(
 
 
 def detect_crypto_cross_margin_call(
-    coin_snapshots: list[dict[str, float]],
+    coin_snapshots: list[dict[str, Any]],
     tickers_24h: dict[str, dict[str, float]],
     cfg: dict[str, Any],
 ) -> CrossMarginAlert | None:
@@ -332,8 +450,8 @@ def detect_crypto_cross_margin_call(
     min_vol_ratio = float(cfg.get("min_avg_volume_ratio", 1.8))
 
     btc_snap = next((s for s in coin_snapshots if s["symbol"] == "BTCUSDT"), None)
-    btc_1h_chg = btc_snap["pct_change"] if btc_snap else 0.0
-    btc_24h_chg = tickers_24h.get("BTCUSDT", {}).get("priceChangePercent", btc_1h_chg)
+    btc_1h_chg = float(btc_snap["pct_change"]) if btc_snap else 0.0
+    btc_24h_chg = float(tickers_24h.get("BTCUSDT", {}).get("priceChangePercent", btc_1h_chg))
 
     alts = [s for s in coin_snapshots if s["symbol"] != "BTCUSDT"]
     if not alts:
@@ -341,13 +459,13 @@ def detect_crypto_cross_margin_call(
 
     dumped_alts = []
     for s in alts:
-        sym = s["symbol"]
-        chg_24h = tickers_24h.get(sym, {}).get("priceChangePercent", s["pct_change"])
-        if chg_24h <= alt_24h_th or s["pct_change"] <= btc_1h_th * 1.3:
-            dumped_alts.append((sym, chg_24h, s["pct_change"]))
+        sym = str(s["symbol"])
+        chg_24h = float(tickers_24h.get(sym, {}).get("priceChangePercent", s["pct_change"]))
+        if chg_24h <= alt_24h_th or float(s["pct_change"]) <= btc_1h_th * 1.3:
+            dumped_alts.append((sym, chg_24h, float(s["pct_change"])))
 
     alt_dump_breadth = (len(dumped_alts) / len(alts)) * 100.0
-    avg_vol_ratio = sum(s["vol_ratio"] for s in coin_snapshots) / len(coin_snapshots)
+    avg_vol_ratio = sum(float(s["vol_ratio"]) for s in coin_snapshots) / len(coin_snapshots)
 
     btc_crash = btc_1h_chg <= btc_1h_th or btc_24h_chg <= btc_24h_th
     alt_cascade = alt_dump_breadth >= min_alt_breadth

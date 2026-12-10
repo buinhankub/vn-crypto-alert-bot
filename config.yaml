@@ -6,9 +6,10 @@ timezone: "Asia/Ho_Chi_Minh"
 
 # Thời gian chống lặp lại cảnh báo (phút) cho cùng 1 mã & cùng loại tín hiệu
 cooldown:
-  symbol_alert_minutes: 180        # 3 giờ cho tín hiệu 3/3 Đỉnh hoặc 3/3 Đáy
-  market_margin_call_minutes: 90   # 1.5 giờ cho cảnh báo Call Margin chéo toàn thị trường
-  fund_alert_minutes: 1440         # 24 giờ cho cảnh báo CCQ dưới MA100 tuần (NAV cập nhật theo ngày)
+  symbol_alert_minutes: 180            # 3 giờ cho tín hiệu 3/3 Đỉnh hoặc 3/3 Đáy
+  market_margin_call_minutes: 90       # 1.5 giờ cho cảnh báo Call Margin chéo toàn thị trường
+  corporate_margin_call_minutes: 180   # 3 giờ cho cảnh báo Call Margin chéo cấp doanh nghiệp
+  fund_alert_minutes: 1440             # 24 giờ cho cảnh báo CCQ dưới MA100 tuần (NAV cập nhật theo ngày)
 
 # Bản tin "Điểm danh" hằng ngày lúc 15:10 chiều (GMT+7) xác nhận bot vẫn đang sống
 daily_heartbeat:
@@ -71,7 +72,7 @@ vn_stock:
     - "HCM"
     - "SHS"
     - "VIX"
-    # Bất động sản & Xây dựng (nhạy Call Margin)
+    # Bất động sản & Xây dựng (nhạy Call Margin cấp doanh nghiệp)
     - "DIG"
     - "DXG"
     - "NVL"
@@ -104,6 +105,21 @@ vn_stock:
     min_heavy_drop_breadth_pct: 35.0  # >= 35% rổ theo dõi giảm sâu
     min_near_floor_breadth_pct: 15.0  # HOẶC >= 15% rổ theo dõi sàn/cận sàn
     min_avg_volume_ratio: 1.35      # Thanh khoản trung bình đột biến >= 1.35x MA20
+  # Ngưỡng phát hiện CALL MARGIN CHÉO CẤP DOANH NGHIỆP (giải chấp kho / cổ đông lớn / hệ sinh thái)
+  corporate_cross_margin:
+    enabled: true
+    floor_drop_pct: -6.2              # Sàn/cận sàn HOSE (<= -6.2%)
+    severe_drop_pct: -5.0             # Giảm rất mạnh trong phiên (<= -5.0%)
+    min_consecutive_drop_days: 2      # Giảm sâu/sàn từ 2 phiên liên tiếp trở lên
+    five_day_crash_pct: -14.0         # Rơi sâu >= 14% trong 5 phiên gần nhất
+    illiquid_vol_ratio_max: 0.45      # Tắc thanh khoản "trắng bên mua" (Vol <= 0.45x MA20 khi nằm sàn)
+    forced_sell_vol_ratio_min: 2.2    # Xả giải chấp đột biến (Vol >= 2.2x MA20 khi giảm sâu)
+    # Các nhóm hệ sinh thái / ngành nhạy cầm cố dễ kích hoạt bán chéo sang nhau
+    ecosystems:
+      "BĐS nhạy cầm cố/trái phiếu": ["NVL", "PDR", "DIG", "DXG", "CEO", "KBC"]
+      "Hệ sinh thái Vingroup": ["VIC", "VHM"]
+      "Nhóm Chứng khoán (kho margin)": ["SSI", "VND", "VCI", "HCM", "SHS", "VIX"]
+      "Nhóm Thép & Vật liệu": ["HPG", "HSG", "NKG"]
 
 # Cấu hình Thị trường Crypto (Binance - Chạy 24/7)
 crypto:
