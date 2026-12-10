@@ -1,4 +1,4 @@
-"""Bộ phân tích tín hiệu 3/3 Đáy/Đỉnh, Call Margin chéo (toàn thị trường & cấp doanh nghiệp) và CCQ dưới MA100 tuần."""
+"""Bộ phân tích tín hiệu 3/3 Đáy/Đỉnh, Phân tầng Nấc 0-3 Mua/Bán, Call Margin chéo và CCQ dưới MA100 tuần."""
 
 from __future__ import annotations
 
@@ -52,9 +52,258 @@ class FundAlert:
     nav: float
     ma_weeks_val: float
     ma_weeks: int
-    diff_pct: float       # % chênh lệch NAV so với MA100 tuần (âm là đang dưới MA100W)
+    diff_pct: float       # % chênh lệch NAV so với MA100 tuần
     nav_date: str         # DD/MM/YYYY
     weeks_count: int      # Số tuần dữ liệu thực tế dùng để tính
+
+
+@dataclass
+class MarketStageStatus:
+    """Trạng thái phân tầng thị trường VN-Index theo 4 nấc (0 -> 3) cho cả Mua Đáy và Bán Đỉnh."""
+    buy_stage: int = 0
+    buy_name: str = "Nấc 0 — Quan sát"
+    buy_action: str = "Giữ kỷ luật tiền mặt, chờ tín hiệu tạo đáy rõ ràng"
+    buy_reasons: list[str] = field(default_factory=list)
+
+    sell_stage: int = 0
+    sell_name: str = "Nấc 0 — Bình thường"
+    sell_action: str = "Chưa có tín hiệu phân phối tạo đỉnh"
+    sell_reasons: list[str] = field(default_factory=list)
+
+    vnindex_close: float = 0.0
+    vnindex_pct: float = 0.0
+    vnindex_rsi14: float = 50.0
+    vnindex_vol_ratio: float = 1.0
+
+    @property
+    def has_active_signal(self) -> bool:
+        return self.buy_stage > 0 or self.sell_stage > 0
+
+
+def evaluate_vn_market_stages(
+    vnindex_df: pd.DataFrame,
+    stock_snapshots: list[dict[str, Any]],
+    cfg: dict[str, Any],
+) -> MarketStageStatus:
+    """
+    Xác định VN-Index đang ở nấc nào (0 -> 3) cho cả chiều MUA TẠO ĐÁY và BÁN TẠO ĐỈNH:
+      - MUA Nấc 1 (30% vốn): Wash-out rút chân, thanh khoản đột biến (22k-30k tỷ), quét sạch bán sàn diện rộng.
+      - MUA Nấc 2 (40% vốn): Retest đáy 2 cạn cung sau 2–5 phiên, giữ vững đáy cũ với thanh khoản thấp.
+      - MUA Nấc 3 (30% vốn): Bùng nổ theo đà (FTD) tăng >= +1.5% vượt dứt khoát MA20, vol nổ, dòng tiền lan tỏa.
+      - BÁN Nấc 1 (Hạ 30%): Phân phối sớm / nến râu trên kéo xả vùng quá mua kèm thanh khoản đột biến.
+      - BÁN Nấc 2 (Bán thêm 40%): Retest đỉnh 2 / Bull-trap yếu lực (vol cạn hoặc phân kỳ âm RSI) sau 2–7 phiên.
+      - BÁN Nấc 3 (Bán nốt 30%): Gãy xu hướng giảm <= -1.5% thủng dứt khoát MA20 kèm vol bán tháo & lan tỏa đỏ.
+      - Bình thường: Nấc 0.
+    """
+    status = MarketStageStatus()
+    if not cfg.get("enabled", True) or vnindex_df is None or len(vnindex_df) < 30:
+        return status
+
+    ind = compute_indicators(vnindex_df)
+    if ind.empty or len(ind) < 25:
+        return status
+
+    last = ind.iloc[-1]
+    prev = ind.iloc[-2]
+    close = float(last["close"])
+    low = float(last["low"])
+    high = float(last["high"])
+    pct = float(last["pct_change"]) if pd.notna(last["pct_change"]) else 0.0
+    rsi = float(last["rsi14"])
+    ema20 = float(last["ema20"])
+    ema20_dist = float(last["ema20_dist_pct"]) if pd.notna(last["ema20_dist_pct"]) else 0.0
+    vol = float(last["volume"])
+    vol_ratio = float(last["vol_ratio"]) if pd.notna(last["vol_ratio"]) else 1.0
+    lower_wick = float(last["lower_wick_ratio"])
+    upper_wick = float(last["upper_wick_ratio"])
+
+    status.vnindex_close = close
+    status.vnindex_pct = pct
+    status.vnindex_rsi14 = rsi
+    status.vnindex_vol_ratio = vol_ratio
+
+    # Độ rộng thị trường từ rổ cổ phiếu theo dõi
+    total_stks = len(stock_snapshots)
+    green_breadth = (
+        (sum(1 for s in stock_snapshots if float(s.get("pct_change", 0.0)) > 0.0) / total_stks) * 100.0
+        if total_stks > 0
+        else 50.0
+    )
+    red_breadth = (
+        (sum(1 for s in stock_snapshots if float(s.get("pct_change", 0.0)) < 0.0) / total_stks) * 100.0
+        if total_stks > 0
+        else 50.0
+    )
+    floor_breadth = (
+        (sum(1 for s in stock_snapshots if float(s.get("pct_change", 0.0)) <= -6.2) / total_stks) * 100.0
+        if total_stks > 0
+        else 0.0
+    )
+
+    recent_10 = ind.iloc[-11:-1]
+    was_below_ma20 = bool((recent_10["close"] < recent_10["ema20"]).any())
+    was_above_ma20 = bool((recent_10["close"] > recent_10["ema20"]).any())
+
+    # =========================================================================
+    # A. ĐÁNH GIÁ CHIỀU MUA TẠO ĐÁY (Ưu tiên Nấc 3 -> Nấc 2 -> Nấc 1)
+    # =========================================================================
+    b3 = cfg.get("buy_stage3_ftd", {})
+    b3_gain = float(b3.get("min_gain_pct", 1.5))
+    b3_vol = float(b3.get("min_vol_ratio", 1.35))
+    b3_green = float(b3.get("min_green_breadth_pct", 65.0))
+    breadth_ok_buy = (green_breadth >= b3_green) if total_stks > 0 else True
+
+    if pct >= b3_gain and close > ema20 and was_below_ma20 and vol_ratio >= b3_vol and breadth_ok_buy:
+        status.buy_stage = 3
+        status.buy_name = "Nấc 3 — Bùng nổ theo đà (FTD)"
+        status.buy_action = "Giải ngân nốt 30% vốn (nâng tổng tỷ trọng lên 100%)"
+        status.buy_reasons = [
+            f"VN-Index tăng mạnh {pct:+.2f}% (≥ +{b3_gain:.1f}%), vượt dứt khoát MA20 ({ema20:,.1f})",
+            f"Thanh khoản bùng nổ {vol_ratio:.2f}x MA20",
+            f"Dòng tiền lan tỏa {green_breadth:.0f}% rổ cổ phiếu tăng xanh" if total_stks > 0 else "Xác nhận dòng tiền lớn nhập cuộc",
+        ]
+    else:
+        # Kiểm tra Nấc 2: Retest đáy 2 cạn cung sau 2–5 phiên
+        b2 = cfg.get("buy_stage2_retest", {})
+        lb_min = int(b2.get("lookback_min_bars", 2))
+        lb_max = int(b2.get("lookback_max_bars", 5))
+        tol_pct = float(b2.get("low_tolerance_pct", 0.8))
+        b2_max_vol = float(b2.get("max_vol_ratio", 0.85))
+        b2_vs_b1 = float(b2.get("max_vol_vs_bottom1", 0.78))
+
+        window_b1 = ind.iloc[-(lb_max + 1) : -lb_min] if len(ind) > lb_max + 2 else pd.DataFrame()
+        if not window_b1.empty:
+            b1_idx = window_b1["low"].idxmin()
+            b1_row = ind.loc[b1_idx]
+            b1_low = float(b1_row["low"])
+            b1_vol = float(b1_row["volume"])
+            b1_rsi = float(b1_row["rsi14"])
+            # Đáy 1 thực sự là vùng đáy thấp (RSI đáy 1 <= 42 hoặc từng dưới EMA20)
+            b1_is_bottom = b1_rsi <= 42.0 or float(b1_row["close"]) < float(b1_row["ema20"])
+            # Hôm nay lùi về kiểm định gần vùng đáy 1 (trong biên +3.5% phía trên đáy 1) và không thủng quá tol_pct
+            near_b1 = b1_low * (1.0 - tol_pct / 100.0) <= low <= b1_low * 1.035
+            holds_b1 = close >= b1_low
+            dry_supply = vol_ratio <= b2_max_vol and (b1_vol <= 0 or vol <= b1_vol * b2_vs_b1)
+            # Có nhịp hồi xen giữa trước khi lùi lại test đáy 2 (hoặc giá hôm nay điều chỉnh nhẹ/đi ngang)
+            pulled_back = pct <= 0.8
+
+            if b1_is_bottom and near_b1 and holds_b1 and dry_supply and pulled_back:
+                bars_ago = (len(ind) - 1) - int(b1_idx)
+                status.buy_stage = 2
+                status.buy_name = "Nấc 2 — Retest đáy 2 cạn cung"
+                status.buy_action = "Giải ngân thêm 40% vốn (nâng tổng tỷ trọng lên 70%)"
+                status.buy_reasons = [
+                    f"Lùi kiểm định đáy 1 ({b1_low:,.1f}) sau {bars_ago} phiên và giữ vững đáy (đóng cửa {close:,.1f})",
+                    f"Thanh khoản cạn cung rõ rệt ({vol_ratio:.2f}x MA20, giảm {(1 - vol / max(b1_vol, 1)) * 100:.0f}% so với đáy 1)",
+                ]
+
+        # Nếu chưa đạt Nấc 3 hoặc Nấc 2 -> Kiểm tra Nấc 1: Wash-out rút chân
+        if status.buy_stage == 0:
+            b1 = cfg.get("buy_stage1_washout", {})
+            b1_rsi_max = float(b1.get("rsi_max", 40.0))
+            b1_wick_min = float(b1.get("min_lower_wick_ratio", 0.35))
+            b1_rebound_min = float(b1.get("min_rebound_from_low_pct", 1.0))
+            b1_vol_min = float(b1.get("min_vol_ratio", 1.40))
+            b1_max_floor = float(b1.get("max_remaining_floor_pct", 12.0))
+
+            rebound_from_low_pct = ((close - low) / low) * 100.0 if low > 0 else 0.0
+            oversold_zone = rsi <= b1_rsi_max or ema20_dist <= -2.5
+            swept_floor_ok = floor_breadth <= b1_max_floor
+
+            if (
+                oversold_zone
+                and lower_wick >= b1_wick_min
+                and rebound_from_low_pct >= b1_rebound_min
+                and vol_ratio >= b1_vol_min
+                and swept_floor_ok
+            ):
+                status.buy_stage = 1
+                status.buy_name = "Nấc 1 — Wash-out rút chân"
+                status.buy_action = "Giải ngân thăm dò 30% vốn"
+                status.buy_reasons = [
+                    f"Rút chân mạnh {lower_wick * 100:.0f}% biên độ nến (hồi +{rebound_from_low_pct:.2f}% từ đáy phiên {low:,.1f})",
+                    f"Thanh khoản bùng nổ {vol_ratio:.2f}x MA20 (vùng cao trào quét lệnh bán sàn)",
+                    f"RSI vùng thấp ({rsi:.1f}), tỷ lệ mã còn nằm sàn chỉ {floor_breadth:.0f}%",
+                ]
+
+    # =========================================================================
+    # B. ĐÁNH GIÁ CHIỀU BÁN TẠO ĐỈNH (Ưu tiên Nấc 3 -> Nấc 2 -> Nấc 1)
+    # =========================================================================
+    s3 = cfg.get("sell_stage3_breakdown", {})
+    s3_drop = float(s3.get("max_drop_pct", -1.5))
+    s3_vol = float(s3.get("min_vol_ratio", 1.35))
+    s3_red = float(s3.get("min_red_breadth_pct", 65.0))
+    breadth_ok_sell = (red_breadth >= s3_red) if total_stks > 0 else True
+
+    if pct <= s3_drop and close < ema20 and was_above_ma20 and vol_ratio >= s3_vol and breadth_ok_sell:
+        status.sell_stage = 3
+        status.sell_name = "Nấc 3 — Gãy xu hướng (Xác nhận đỉnh)"
+        status.sell_action = "Bán nốt 30% danh mục còn lại — đưa về tiền mặt / phòng thủ"
+        status.sell_reasons = [
+            f"VN-Index giảm mạnh {pct:+.2f}% (≤ {s3_drop:.1f}%), gãy dứt khoát MA20 ({ema20:,.1f})",
+            f"Thanh khoản bán tháo bùng nổ {vol_ratio:.2f}x MA20",
+            f"Áp lực bán lan tỏa {red_breadth:.0f}% rổ cổ phiếu giảm đỏ" if total_stks > 0 else "Xác nhận dòng tiền lớn thoát hàng",
+        ]
+    else:
+        # Kiểm tra Bán Nấc 2: Test đỉnh 2 yếu lực / Bull-trap
+        s2 = cfg.get("sell_stage2_retest_top", {})
+        s2_min = int(s2.get("lookback_min_bars", 2))
+        s2_max = int(s2.get("lookback_max_bars", 7))
+        s2_tol = float(s2.get("high_tolerance_pct", 1.2))
+        s2_max_vol = float(s2.get("max_vol_ratio", 0.85))
+        s2_vs_t1 = float(s2.get("max_vol_vs_top1", 0.80))
+
+        window_t1 = ind.iloc[-(s2_max + 1) : -s2_min] if len(ind) > s2_max + 2 else pd.DataFrame()
+        if not window_t1.empty:
+            t1_idx = window_t1["high"].idxmax()
+            t1_row = ind.loc[t1_idx]
+            t1_high = float(t1_row["high"])
+            t1_vol = float(t1_row["volume"])
+            t1_rsi = float(t1_row["rsi14"])
+            t1_is_top = t1_rsi >= 64.0 or float(t1_row["close"]) > float(t1_row["ema20"]) * 1.02
+            near_t1 = t1_high * 0.965 <= high <= t1_high * (1.0 + s2_tol / 100.0)
+            failed_breakout = close <= t1_high
+            weak_vol = vol_ratio <= s2_max_vol and (t1_vol <= 0 or vol <= t1_vol * s2_vs_t1)
+            bear_div = has_bearish_rsi_divergence(ind)
+
+            if t1_is_top and near_t1 and failed_breakout and (weak_vol or bear_div):
+                bars_ago = (len(ind) - 1) - int(t1_idx)
+                status.sell_stage = 2
+                status.sell_name = "Nấc 2 — Test đỉnh 2 yếu lực (Bull-trap)"
+                status.sell_action = "Bán thêm 40% danh mục (hạ tỷ trọng cổ phiếu còn 30%)"
+                reasons_s2 = [
+                    f"Kiểm định lại đỉnh 1 ({t1_high:,.1f}) sau {bars_ago} phiên nhưng không vượt được (đóng cửa {close:,.1f})"
+                ]
+                if weak_vol:
+                    reasons_s2.append(f"Cầu suy yếu rõ rệt (Vol chỉ {vol_ratio:.2f}x MA20)")
+                if bear_div:
+                    reasons_s2.append(f"Xuất hiện phân kỳ âm RSI ({rsi:.1f} < đỉnh cũ {t1_rsi:.1f})")
+                status.sell_reasons = reasons_s2
+
+        # Nếu chưa đạt Bán Nấc 3 hoặc 2 -> Kiểm tra Bán Nấc 1: Phân phối sớm vùng cao
+        if status.sell_stage == 0:
+            s1 = cfg.get("sell_stage1_distribution", {})
+            s1_rsi_min = float(s1.get("rsi_min", 68.0))
+            s1_prem = float(s1.get("min_ema20_premium_pct", 3.5))
+            s1_wick = float(s1.get("min_upper_wick_ratio", 0.35))
+            s1_drop = float(s1.get("min_drop_pct", -0.7))
+            s1_vol = float(s1.get("min_vol_ratio", 1.40))
+
+            overheated = rsi >= s1_rsi_min or ema20_dist >= s1_prem
+            rejection_candle = upper_wick >= s1_wick or pct <= s1_drop
+            pullback_from_high_pct = ((high - close) / high) * 100.0 if high > 0 else 0.0
+
+            if overheated and rejection_candle and vol_ratio >= s1_vol:
+                status.sell_stage = 1
+                status.sell_name = "Nấc 1 — Phân phối sớm vùng đỉnh"
+                status.sell_action = "Hạ tỷ trọng 30% danh mục, thu gọn margin"
+                status.sell_reasons = [
+                    f"Thị trường vùng nóng (RSI {rsi:.1f}, cách MA20 {ema20_dist:+.1f}%)",
+                    f"Áp lực chốt lời mạnh (râu trên {upper_wick * 100:.0f}%, lùi -{pullback_from_high_pct:.2f}% từ đỉnh phiên)",
+                    f"Thanh khoản phân phối đột biến {vol_ratio:.2f}x MA20",
+                ]
+
+    return status
 
 
 def evaluate_fund_ma_signal(
@@ -62,11 +311,7 @@ def evaluate_fund_ma_signal(
     df: pd.DataFrame,
     ma_weeks: int = 100,
 ) -> tuple[FundAlert | None, dict[str, Any]]:
-    """
-    Đánh giá 1 Chứng chỉ quỹ mở theo đường trung bình động `ma_weeks` tuần (mặc định 100 tuần).
-    - Gộp chuỗi NAV theo tuần giao dịch (cuối mỗi tuần W-FRI) để tính chính xác SMA 100 tuần.
-    - Phát FundAlert khi NAV hiện tại < giá trung bình 100 tuần.
-    """
+    """Đánh giá 1 Chứng chỉ quỹ mở theo đường trung bình động `ma_weeks` tuần."""
     if df is None or df.empty or "date" not in df.columns or "nav" not in df.columns:
         return None, {"code": code, "ok": False}
 
@@ -144,10 +389,7 @@ def evaluate_symbol_signals(
     df: pd.DataFrame,
     signal_cfg: dict[str, Any],
 ) -> tuple[SymbolAlert | None, dict[str, Any] | None]:
-    """
-    Đánh giá 1 mã cổ phiếu/coin theo bộ 3/3 tiêu chí Vùng Đáy hoặc 3/3 tiêu chí Vùng Đỉnh.
-    Trả về (SymbolAlert hoặc None, snapshot số liệu mới nhất để phục vụ quét Call Margin chéo).
-    """
+    """Đánh giá 1 mã cổ phiếu/coin theo bộ 3/3 tiêu chí Vùng Đáy hoặc 3/3 tiêu chí Vùng Đỉnh."""
     ind = compute_indicators(df)
     if ind.empty:
         return None, None
@@ -162,7 +404,6 @@ def evaluate_symbol_signals(
     lower_wick = float(last["lower_wick_ratio"])
     upper_wick = float(last["upper_wick_ratio"])
 
-    # Bổ sung thống kê chuỗi rơi sâu phục vụ phát hiện Call Margin chéo cấp doanh nghiệp
     pct_5d = 0.0
     if len(ind) >= 6:
         base_close = float(ind["close"].iloc[-6])
@@ -184,7 +425,7 @@ def evaluate_symbol_signals(
         "vol_ratio": vol_ratio,
     }
 
-    # --- KIỂM TRA 3/3 VÙNG ĐÁY (BOTTOM) ---
+    # --- KIỂM TRA 3/3 VÙNG ĐÁY ---
     b_cfg = signal_cfg.get("bottom", {})
     b_reasons: list[str] = []
 
@@ -228,7 +469,7 @@ def evaluate_symbol_signals(
             snapshot,
         )
 
-    # --- KIỂM TRA 3/3 VÙNG ĐỈNH (TOP) ---
+    # --- KIỂM TRA 3/3 VÙNG ĐỈNH ---
     t_cfg = signal_cfg.get("top", {})
     t_reasons: list[str] = []
 
@@ -279,14 +520,7 @@ def detect_corporate_cross_margin_call(
     stock_snapshots: list[dict[str, Any]],
     cfg: dict[str, Any],
 ) -> CorporateMarginAlert | None:
-    """
-    Phát hiện hiện tượng CALL MARGIN CHÉO CẤP DOANH NGHIỆP (giải chấp cổ phiếu cầm cố của lãnh đạo,
-    cổ đông lớn, kho margin và hiệu ứng bán chéo lan truyền trong cùng hệ sinh thái doanh nghiệp):
-      1. Nhốt sàn tắt thanh khoản ("trắng bên mua"): nằm sàn (<= floor_drop_pct) kèm Vol <= 0.45x MA20.
-      2. Giảm sâu / nằm sàn nhiều phiên liên tiếp (>= 2 phiên liên tiếp).
-      3. Rơi thốc 5 phiên (<= -14%) kèm thanh khoản xả giải chấp đột biến (>= 2.2x MA20).
-      4. Lan truyền hệ sinh thái: >= 2 mã trong cùng 1 hệ sinh thái/nhóm nhạy cầm cố đồng loạt bị giải chấp.
-    """
+    """Phát hiện hiện tượng CALL MARGIN CHÉO CẤP DOANH NGHIỆP & lan truyền hệ sinh thái."""
     if not stock_snapshots or not cfg.get("enabled", True):
         return None
 
@@ -310,17 +544,12 @@ def detect_corporate_cross_margin_call(
         consec_flr = int(s.get("consecutive_floor_days", 0))
 
         tags: list[str] = []
-        # Dấu hiệu A: Nhốt sàn tắt thanh khoản (trắng bên mua -> nguy cơ CTCK bán chéo sang mã khác cực cao)
         if chg <= floor_th and vol_r <= illiquid_vol_max:
             tags.append(f"nhốt sàn trắng bên mua (Vol {vol_r:.2f}x MA20)")
-
-        # Dấu hiệu B: Giảm sàn / giảm sâu liên tiếp nhiều phiên
         if consec_flr >= min_consec:
             tags.append(f"nằm sàn {consec_flr} phiên liên tiếp")
         elif consec_sev >= min_consec:
             tags.append(f"giảm sâu {consec_sev} phiên liên tiếp")
-
-        # Dấu hiệu C: Rơi thốc 5 phiên kèm phiên xả giải chấp đột biến
         if chg <= severe_th and chg_5d <= crash_5d_th and vol_r >= forced_vol_min:
             tags.append(f"xả giải chấp mạnh (5 phiên {chg_5d:+.1f}%, Vol {vol_r:.2f}x MA20)")
 
@@ -331,7 +560,6 @@ def detect_corporate_cross_margin_call(
     if not triggered_map:
         return None
 
-    # Kiểm tra hiệu ứng lan truyền bán chéo theo từng hệ sinh thái / nhóm nhạy cầm cố
     snap_by_sym = {str(s["symbol"]).upper(): s for s in stock_snapshots}
     ecosystems_hit: list[str] = []
     for eco_name, members in ecosystems.items():
@@ -341,7 +569,6 @@ def detect_corporate_cross_margin_call(
             for m in members_upper
             if m in snap_by_sym and float(snap_by_sym[m].get("pct_change", 0.0)) <= severe_th
         ]
-        # Nếu có ít nhất 1 mã trong hệ sinh thái đạt dấu hiệu giải chấp VÀ >= 2 mã cùng hệ sinh thái rơi sâu
         if len(severe_members) >= 2 and any(m in triggered_map for m in severe_members):
             detail = ", ".join(
                 f"{m} ({float(snap_by_sym[m]['pct_change']):+.1f}%)" for m in severe_members

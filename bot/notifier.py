@@ -10,7 +10,13 @@ from typing import Any
 
 import requests
 
-from bot.signals import CorporateMarginAlert, CrossMarginAlert, FundAlert, SymbolAlert
+from bot.signals import (
+    CorporateMarginAlert,
+    CrossMarginAlert,
+    FundAlert,
+    MarketStageStatus,
+    SymbolAlert,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +40,9 @@ def build_heartbeat_message(
     vn_watch_count: int,
     crypto_watch_count: int,
     fund_items: list[dict[str, Any]] | None = None,
+    stage_status: MarketStageStatus | None = None,
 ) -> str:
-    """Tạo bản tin điểm danh hằng ngày lúc 15:10 báo VN-Index, VNMidcap, BTC, CCQ và trạng thái bot."""
+    """Tạo bản tin điểm danh hằng ngày lúc 15:10 báo VN-Index, VNMidcap, Nấc thị trường (0->3), BTC & CCQ."""
     ts_str = now_vn.strftime("%H:%M %d/%m/%Y (GMT+7)")
     lines: list[str] = [
         f"<b>💚 ĐIỂM DANH BOT HÀNG NGÀY</b> | <i>{ts_str}</i>",
@@ -58,6 +65,29 @@ def build_heartbeat_message(
                 lines.append(f"• ⚠️ <b>{label}</b>: tạm không lấy được dữ liệu từ API")
     else:
         lines.append("• ⚠️ Chưa có dữ liệu chỉ số VN")
+
+    # Hiển thị Nấc thị trường (0 -> 3) trong mọi bản tin điểm danh
+    st = stage_status or MarketStageStatus()
+    lines.append("")
+    lines.append("<b>🎯 Trạng thái Nấc thị trường VN-Index (0 → 3):</b>")
+    if st.buy_stage == 0 and st.sell_stage == 0:
+        lines.append("• ⚪ <b>Nấc 0</b> — Thị trường bình thường, chưa kích hoạt nấc Mua hay Bán.")
+    else:
+        if st.buy_stage > 0:
+            lines.append(f"• 🟢 <b>MUA — {html.escape(st.buy_name)}</b>")
+            lines.append(f"   👉 Khuyến cáo: <b>{html.escape(st.buy_action)}</b>")
+            for r in st.buy_reasons:
+                lines.append(f"   ✓ {html.escape(r)}")
+        else:
+            lines.append("• ⚪ <b>Chiều Mua:</b> Nấc 0 (Quan sát)")
+
+        if st.sell_stage > 0:
+            lines.append(f"• 🔴 <b>BÁN — {html.escape(st.sell_name)}</b>")
+            lines.append(f"   👉 Khuyến cáo: <b>{html.escape(st.sell_action)}</b>")
+            for r in st.sell_reasons:
+                lines.append(f"   ✓ {html.escape(r)}")
+        else:
+            lines.append("• ⚪ <b>Chiều Bán:</b> Nấc 0 (Bình thường)")
 
     if fund_items:
         ma_label = int(fund_items[0].get("ma_weeks", 100))
@@ -96,7 +126,7 @@ def build_heartbeat_message(
     fund_count = len(fund_items) if fund_items else 0
     lines.append("")
     lines.append(
-        f"📡 <i>Đang giám sát {vn_watch_count} mã CKVN (3/3 Đỉnh/Đáy, Call Margin toàn TT &amp; cấp DN), "
+        f"📡 <i>Đang giám sát {vn_watch_count} mã CKVN (Nấc 0–3, 3/3 Đỉnh/Đáy, Call Margin toàn TT &amp; cấp DN), "
         f"{crypto_watch_count} coin Crypto &amp; {fund_count} CCQ mở.</i>"
     )
     return "\n".join(lines)
@@ -108,6 +138,7 @@ def build_telegram_message(
     symbol_alerts: list[SymbolAlert],
     fund_alerts: list[FundAlert] | None = None,
     corporate_alerts: list[CorporateMarginAlert] | None = None,
+    stage_status: MarketStageStatus | None = None,
 ) -> str:
     """Tạo nội dung HTML gọn gàng, dễ đọc nhanh trên thông báo đẩy điện thoại."""
     ts_str = now_vn.strftime("%H:%M %d/%m/%Y (GMT+7)")
@@ -123,7 +154,7 @@ def build_telegram_message(
         if cm.affected_symbols:
             lines.append(f"• <b>Giảm mạnh nhất:</b> {html.escape(', '.join(cm.affected_symbols))}")
 
-    # 2. Cảnh báo Call Margin chéo CẤP DOANH NGHIỆP (giải chấp kho / cổ đông lớn / hệ sinh thái)
+    # 2. Cảnh báo Call Margin chéo CẤP DOANH NGHIỆP
     if corporate_alerts:
         for corp in corporate_alerts:
             icon = "🏢🚨" if corp.severity == "KHẨN CẤP" else "🏢⚠️"
@@ -140,7 +171,25 @@ def build_telegram_message(
                 "<i>→ Lưu ý rủi ro CTCK bán giải chấp chéo sang cổ phiếu cơ bản/trụ khác khi mã chính mất thanh khoản.</i>"
             )
 
-    # 3. Cảnh báo Chứng chỉ quỹ mở dưới giá trung bình N tuần (mặc định MA100W)
+    # 3. Cảnh báo Nấc Mua / Nấc Bán thị trường VN-Index (Nấc 1 -> Nấc 3)
+    if stage_status and stage_status.has_active_signal:
+        lines.append("")
+        lines.append(
+            f"🎯 <b>CẢNH BÁO NẤC THỊ TRƯỜNG VN-INDEX</b> "
+            f"({stage_status.vnindex_close:,.2f} | {stage_status.vnindex_pct:+.2f}%)"
+        )
+        if stage_status.buy_stage > 0:
+            lines.append(f"🟢 <b>TÍN HIỆU MUA — {html.escape(stage_status.buy_name)}</b>")
+            lines.append(f"👉 <b>Khuyến cáo:</b> {html.escape(stage_status.buy_action)}")
+            for r in stage_status.buy_reasons:
+                lines.append(f"• {html.escape(r)}")
+        if stage_status.sell_stage > 0:
+            lines.append(f"🔴 <b>TÍN HIỆU BÁN — {html.escape(stage_status.sell_name)}</b>")
+            lines.append(f"👉 <b>Khuyến cáo:</b> {html.escape(stage_status.sell_action)}")
+            for r in stage_status.sell_reasons:
+                lines.append(f"• {html.escape(r)}")
+
+    # 4. Cảnh báo Chứng chỉ quỹ mở dưới giá trung bình N tuần
     if fund_alerts:
         ma_w = fund_alerts[0].ma_weeks
         lines.append("")
@@ -154,7 +203,7 @@ def build_telegram_message(
                 f"Chiết khấu: <b>{fa.diff_pct:+.2f}%</b> dưới MA{fa.ma_weeks}W"
             )
 
-    # 4. Nhóm tín hiệu 3/3 Đáy & 3/3 Đỉnh
+    # 5. Nhóm tín hiệu 3/3 Đáy & 3/3 Đỉnh từng mã
     bottoms = [a for a in symbol_alerts if a.alert_type == "BOTTOM_3_3"]
     tops = [a for a in symbol_alerts if a.alert_type == "TOP_3_3"]
 

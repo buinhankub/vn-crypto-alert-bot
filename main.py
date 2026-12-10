@@ -9,6 +9,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+import pandas as pd
 import requests
 
 from bot.config import get_now, is_heartbeat_window, is_vn_trading_time, load_config
@@ -28,12 +29,14 @@ from bot.signals import (
     CorporateMarginAlert,
     CrossMarginAlert,
     FundAlert,
+    MarketStageStatus,
     SymbolAlert,
     detect_corporate_cross_margin_call,
     detect_crypto_cross_margin_call,
     detect_vn_cross_margin_call,
     evaluate_fund_ma_signal,
     evaluate_symbol_signals,
+    evaluate_vn_market_stages,
 )
 from bot.state import AlertState
 from bot.vn_data import fetch_vn_ohlcv
@@ -48,7 +51,12 @@ logger = logging.getLogger(__name__)
 
 def scan_vn_market(
     config: dict[str, Any], session: requests.Session
-) -> tuple[list[SymbolAlert], list[CrossMarginAlert], list[CorporateMarginAlert]]:
+) -> tuple[
+    list[SymbolAlert],
+    list[CrossMarginAlert],
+    list[CorporateMarginAlert],
+    MarketStageStatus,
+]:
     vn_cfg = config.get("vn_stock", {})
     watchlist: list[str] = vn_cfg.get("watchlist", [])
     indices: list[str] = vn_cfg.get("indices", ["VNINDEX", "VN30"])
@@ -57,16 +65,20 @@ def scan_vn_market(
     sig_cfg = vn_cfg.get("signals", {})
     cm_cfg = vn_cfg.get("cross_margin_call", {})
     corp_cfg = vn_cfg.get("corporate_cross_margin", {})
+    stage_cfg = vn_cfg.get("market_stages", {})
 
     symbol_alerts: list[SymbolAlert] = []
     stock_snapshots: list[dict[str, Any]] = []
     index_snapshots: dict[str, dict[str, Any]] = {}
+    vnindex_df: pd.DataFrame = pd.DataFrame()
 
     logger.info("Bắt đầu quét Chứng khoán Việt Nam (%d mã + %d chỉ số)...", len(watchlist), len(indices))
 
     for idx_sym in indices:
         df = fetch_vn_ohlcv(idx_sym, resolution=timeframe, lookback_days=lookback_days, session=session)
         if not df.empty:
+            if idx_sym.upper() == "VNINDEX":
+                vnindex_df = df
             _, snap = evaluate_symbol_signals("VN", idx_sym, df, sig_cfg)
             if snap:
                 index_snapshots[idx_sym] = snap
@@ -92,15 +104,19 @@ def scan_vn_market(
     if corp:
         corporate_alerts.append(corp)
 
+    stage_status = evaluate_vn_market_stages(vnindex_df, stock_snapshots, stage_cfg)
+
     logger.info(
-        "Hoàn tất quét CKVN: lấy được %d/%d mã | %d tín hiệu 3/3 | %d Call Margin toàn TT | %d Call Margin cấp DN.",
+        "Hoàn tất quét CKVN: lấy được %d/%d mã | %d tín hiệu 3/3 | Nấc Mua %d / Bán %d | %d Call Margin TT | %d Call Margin DN.",
         len(stock_snapshots),
         len(watchlist),
         len(symbol_alerts),
+        stage_status.buy_stage,
+        stage_status.sell_stage,
         len(cross_alerts),
         len(corporate_alerts),
     )
-    return symbol_alerts, cross_alerts, corporate_alerts
+    return symbol_alerts, cross_alerts, corporate_alerts, stage_status
 
 
 def scan_crypto_market(
@@ -186,10 +202,11 @@ def run_daily_heartbeat(
     session: requests.Session,
     state: AlertState,
     fund_snapshots: list[dict[str, Any]] | None = None,
+    stage_status: MarketStageStatus | None = None,
     force: bool = False,
     dry_run: bool = False,
 ) -> bool:
-    """Gửi tin nhắn điểm danh hằng ngày lúc 15:10 báo VN-Index, VNMidcap, BTC, CCQ và trạng thái bot."""
+    """Gửi tin nhắn điểm danh hằng ngày lúc 15:10 báo VN-Index, VNMidcap, Nấc thị trường (0->3), BTC & CCQ."""
     hb_key = f"DAILY_HEARTBEAT:{now_vn.strftime('%Y-%m-%d')}"
     if not force:
         if not is_heartbeat_window(config, now_vn):
@@ -206,10 +223,13 @@ def run_daily_heartbeat(
     btc_symbol = str(hb_cfg.get("crypto_symbol", "BTCUSDT"))
 
     vn_items: list[dict[str, Any]] = []
+    vnindex_df: pd.DataFrame = pd.DataFrame()
     for item in vn_indices_cfg:
         code = str(item.get("code", "VNINDEX"))
         label = str(item.get("label", code))
         df = fetch_vn_ohlcv(code, resolution="D", lookback_days=120, session=session)
+        if code.upper() == "VNINDEX" and not df.empty:
+            vnindex_df = df
         ind = compute_indicators(df) if not df.empty else None
         if ind is not None and not ind.empty:
             last = ind.iloc[-1]
@@ -225,6 +245,11 @@ def run_daily_heartbeat(
         else:
             vn_items.append({"label": label, "ok": False})
         time.sleep(0.15)
+
+    # Nếu chưa có stage_status (khi gọi --send-heartbeat ngoài giờ giao dịch), tự tính ngay từ VNINDEX
+    if stage_status is None:
+        stage_cfg = config.get("vn_stock", {}).get("market_stages", {})
+        stage_status = evaluate_vn_market_stages(vnindex_df, [], stage_cfg)
 
     btc_info: dict[str, Any] = {"ok": False}
     btc_df = fetch_binance_klines(btc_symbol, interval="1h", limit=120, session=session)
@@ -245,7 +270,13 @@ def run_daily_heartbeat(
     vn_count = len(config.get("vn_stock", {}).get("watchlist", []))
     cr_count = len(config.get("crypto", {}).get("watchlist", []))
     msg = build_heartbeat_message(
-        now_vn, vn_items, btc_info, vn_count, cr_count, fund_items=fund_snapshots
+        now_vn,
+        vn_items,
+        btc_info,
+        vn_count,
+        cr_count,
+        fund_items=fund_snapshots,
+        stage_status=stage_status,
     )
 
     logger.info("Đang gửi tin nhắn điểm danh hằng ngày lúc 15:10...")
@@ -257,7 +288,7 @@ def run_daily_heartbeat(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Bot tự động cảnh báo 3/3 Đỉnh/Đáy, Call Margin chéo (toàn TT & cấp DN) và CCQ."
+        description="Bot tự động cảnh báo 3/3 Đỉnh/Đáy, Nấc 0-3 Mua/Bán, Call Margin chéo & CCQ."
     )
     parser.add_argument("--config", default="config.yaml", help="Đường dẫn tới tệp config.yaml")
     parser.add_argument("--dry-run", action="store_true", help="Chạy thử, chỉ in log không gửi Telegram")
@@ -274,7 +305,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--send-heartbeat",
         action="store_true",
-        help="Gửi ngay bản tin điểm danh hằng ngày (VN-Index, VNMidcap, BTC & CCQ)",
+        help="Gửi ngay bản tin điểm danh hằng ngày (VN-Index, VNMidcap, Nấc 0-3, BTC & CCQ)",
     )
     return parser.parse_args()
 
@@ -290,7 +321,7 @@ def main() -> int:
         msg = (
             f"<b>✅ KẾT NỐI BOT THÀNH CÔNG</b>\n"
             f"Thời gian VN: <i>{now_vn.strftime('%H:%M:%S %d/%m/%Y')}</i>\n"
-            f"Bot đã sẵn sàng quét Chứng khoán VN (3/3 Đỉnh/Đáy, Call Margin toàn TT &amp; cấp DN), "
+            f"Bot đã sẵn sàng quét Chứng khoán VN (Nấc 0–3 Mua/Bán, 3/3 Đỉnh/Đáy, Call Margin toàn TT &amp; cấp DN), "
             f"Crypto Binance (24/7), CCQ và điểm danh hằng ngày lúc 15:10!"
         )
         ok = send_telegram_message(msg, dry_run=args.dry_run)
@@ -301,6 +332,7 @@ def main() -> int:
     all_corporate_alerts: list[CorporateMarginAlert] = []
     all_fund_alerts: list[FundAlert] = []
     fund_snapshots: list[dict[str, Any]] | None = None
+    stage_status: MarketStageStatus | None = None
     heartbeat_ok = True
 
     with requests.Session() as session:
@@ -314,7 +346,7 @@ def main() -> int:
         # 1. Quét Chứng khoán VN (chỉ trong giờ giao dịch T2–T6 hoặc khi có --force-vn)
         if config.get("vn_stock", {}).get("enabled", True):
             if args.force_vn or is_vn_trading_time(config, now_vn):
-                vn_syms, vn_cm, vn_corp = scan_vn_market(config, session)
+                vn_syms, vn_cm, vn_corp, stage_status = scan_vn_market(config, session)
                 all_symbol_alerts.extend(vn_syms)
                 all_cross_alerts.extend(vn_cm)
                 all_corporate_alerts.extend(vn_corp)
@@ -342,6 +374,7 @@ def main() -> int:
             session,
             state,
             fund_snapshots=fund_snapshots,
+            stage_status=stage_status,
             force=False,
             dry_run=args.dry_run,
         )
@@ -351,6 +384,7 @@ def main() -> int:
     sym_cd = int(cd_cfg.get("symbol_alert_minutes", 180))
     cm_cd = int(cd_cfg.get("market_margin_call_minutes", 90))
     corp_cd = int(cd_cfg.get("corporate_margin_call_minutes", 180))
+    stage_cd = int(cd_cfg.get("market_stage_minutes", 180))
     fund_cd = int(cd_cfg.get("fund_alert_minutes", 1440))
 
     fresh_symbols: list[SymbolAlert] = []
@@ -377,6 +411,15 @@ def main() -> int:
         else:
             logger.info("Bỏ qua %s (đang trong thời gian cooldown %d phút).", key, corp_cd)
 
+    fresh_stage: MarketStageStatus | None = None
+    stage_key = ""
+    if stage_status and stage_status.has_active_signal:
+        stage_key = f"VN:MARKET_STAGE:B{stage_status.buy_stage}:S{stage_status.sell_stage}"
+        if state.can_send(stage_key, stage_cd):
+            fresh_stage = stage_status
+        else:
+            logger.info("Bỏ qua %s (đang trong thời gian cooldown %d phút).", stage_key, stage_cd)
+
     fresh_funds: list[FundAlert] = []
     for fa in all_fund_alerts:
         key = f"FUND:{fa.code}:BELOW_MA{fa.ma_weeks}W"
@@ -387,13 +430,14 @@ def main() -> int:
 
     # 6. Gửi Telegram nếu có tín hiệu mới
     alerts_ok = True
-    if fresh_symbols or fresh_cross or fresh_corporate or fresh_funds:
+    if fresh_symbols or fresh_cross or fresh_corporate or fresh_stage or fresh_funds:
         message = build_telegram_message(
             now_vn,
             fresh_cross,
             fresh_symbols,
             fund_alerts=fresh_funds,
             corporate_alerts=fresh_corporate,
+            stage_status=fresh_stage,
         )
         alerts_ok = send_telegram_message(message, dry_run=args.dry_run)
         if alerts_ok and not args.dry_run:
@@ -403,6 +447,8 @@ def main() -> int:
                 state.mark_sent(f"{c.market}:CROSS_MARGIN_CALL")
             for corp in fresh_corporate:
                 state.mark_sent("VN:CORPORATE_CROSS_MARGIN:" + ",".join(corp.affected_symbols[:5]))
+            if fresh_stage and stage_key:
+                state.mark_sent(stage_key)
             for fa in fresh_funds:
                 state.mark_sent(f"FUND:{fa.code}:BELOW_MA{fa.ma_weeks}W")
     else:
