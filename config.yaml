@@ -101,40 +101,54 @@ vn_stock:
   # Phân tầng hành động thị trường VN-Index theo 4 trạng thái (Nấc 0 -> Nấc 3) cho cả Mua Đáy & Bán Đỉnh
   market_stages:
     enabled: true
+    # Chỉ đánh giá tín hiệu "cạn cung / yếu lực" (Nấc 2) từ 14:15 chiều trở đi (tránh vol buổi sáng bị ảo)
+    low_vol_eval_after: "14:15"
     # --- CHIỀU MUA TẠO ĐÁY (30% -> 40% -> 30%) ---
     buy_stage1_washout:
-      rsi_max: 40.0                   # Vùng thấp / sau nhịp giảm
-      min_lower_wick_ratio: 0.35      # Rút chân dưới >= 35% biên độ nến
-      min_rebound_from_low_pct: 1.0   # Đóng cửa hồi >= 1.0% từ đáy thấp nhất phiên
-      min_vol_ratio: 1.40             # Thanh khoản đột biến (vùng 22k-30k tỷ tương đương >= 1.4x MA20)
-      max_remaining_floor_pct: 12.0   # Quét sạch bán sàn diện rộng (còn <= 12% mã nằm sàn)
+      min_drawdown_from_high_pct: -6.0  # Thị trường phải đã rơi >= 6% từ đỉnh 20 phiên gần nhất
+      rsi_max: 36.0                     # Hoặc RSI(14) quá bán <= 36
+      min_lower_wick_ratio: 0.35        # Rút chân dưới >= 35% biên độ nến
+      min_rebound_from_low_pct: 1.2     # Đóng cửa hồi >= 1.2% từ đáy thấp nhất phiên
+      min_vol_ratio: 1.40               # Thanh khoản đột biến (vùng 22k-30k tỷ tương đương >= 1.4x MA20)
+      max_remaining_floor_pct: 12.0     # Quét sạch bán sàn diện rộng (còn <= 12% mã nằm sàn)
     buy_stage2_retest:
-      lookback_min_bars: 2            # Kiểm định lại sau đáy 1 từ 2 đến 5 phiên
+      min_drawdown_at_bottom1_pct: -6.5 # Đáy 1 phải thuộc một nhịp rơi thực sự (>= 6.5% từ đỉnh 20 phiên)
+      bottom1_rsi_max: 36.0             # Hoặc RSI tại đáy 1 <= 36
+      bottom1_washout_vol_min: 1.35     # Hoặc đáy 1 có phiên wash-out vol nổ >= 1.35x MA20
+      lookback_min_bars: 2              # Kiểm định lại sau đáy 1 từ 2 đến 5 phiên
       lookback_max_bars: 5
-      low_tolerance_pct: 0.8          # Giữ vững vùng đáy cũ (không thủng quá 0.8%)
-      max_vol_ratio: 0.85             # Thanh khoản cạn cung <= 0.85x MA20
-      max_vol_vs_bottom1: 0.78        # Vol thấp hơn rõ rệt phiên đáy 1
+      low_tolerance_pct: 0.8            # Không thủng đáy 1 quá 0.8%
+      max_distance_above_bottom1_pct: 1.8 # Phải thực sự lùi sát vùng đáy 1 (cách <= 1.8%)
+      max_vol_ratio: 0.85               # Thanh khoản cạn cung cả phiên <= 0.85x MA20
+      min_vol_ratio: 0.25               # Loại bỏ nến dữ liệu lỗi / chưa khớp
+      max_vol_vs_bottom1: 0.75          # Vol thấp hơn rõ rệt phiên đáy 1
     buy_stage3_ftd:
-      min_gain_pct: 1.5               # Bùng nổ theo đà: tăng >= +1.5%
-      min_vol_ratio: 1.35             # Thanh khoản bùng nổ >= 1.35x MA20
-      min_green_breadth_pct: 65.0     # Dòng tiền lan tỏa >= 65% rổ cổ phiếu tăng xanh
+      min_prior_drawdown_pct: -6.0      # Phải xuất hiện sau nhịp giảm >= 6% từ đỉnh 30 phiên (hoặc RSI đáy <= 40)
+      min_gain_pct: 1.5                 # Bùng nổ theo đà: tăng >= +1.5%
+      min_vol_ratio: 1.35               # Thanh khoản bùng nổ >= 1.35x MA20
+      min_green_breadth_pct: 65.0       # Dòng tiền lan tỏa >= 65% rổ cổ phiếu tăng xanh
     # --- CHIỀU BÁN TẠO ĐỈNH (Hạ 30% -> Bán thêm 40% -> Bán nốt 30%) ---
     sell_stage1_distribution:
-      rsi_min: 68.0                   # Vùng quá mua / kéo dãn
-      min_ema20_premium_pct: 3.5      # Hoặc cách trên MA20 >= +3.5%
-      min_upper_wick_ratio: 0.35      # Nến kéo xả râu trên dài >= 35%
-      min_drop_pct: -0.7              # Hoặc giảm <= -0.7% kèm vol phân phối lớn
-      min_vol_ratio: 1.40             # Thanh khoản phân phối đột biến >= 1.4x MA20
+      min_rally_from_low_pct: 6.0       # Thị trường đã tăng nóng >= +6% từ đáy 20 phiên gần nhất
+      rsi_min: 70.0                     # Hoặc RSI(14) quá mua >= 70
+      min_upper_wick_ratio: 0.35        # Nến kéo xả râu trên dài >= 35%
+      min_drop_pct: -0.8                # Hoặc giảm <= -0.8% kèm vol phân phối lớn
+      min_vol_ratio: 1.40               # Thanh khoản phân phối đột biến >= 1.4x MA20
     sell_stage2_retest_top:
-      lookback_min_bars: 2            # Test lại vùng đỉnh cũ sau 2 đến 7 phiên
+      min_rally_at_top1_pct: 6.5        # Đỉnh 1 phải thuộc nhịp tăng nóng >= +6.5% từ đáy 20 phiên
+      top1_rsi_min: 68.0                # Hoặc RSI tại đỉnh 1 >= 68
+      lookback_min_bars: 2              # Test lại vùng đỉnh cũ sau 2 đến 7 phiên
       lookback_max_bars: 7
-      high_tolerance_pct: 1.2         # Tiến sát hoặc chạm nhẹ đỉnh cũ nhưng hụt lực
-      max_vol_ratio: 0.85             # Thanh khoản suy yếu <= 0.85x MA20
-      max_vol_vs_top1: 0.80           # Vol yếu hơn đỉnh 1
+      high_tolerance_pct: 1.2           # Chạm sát hoặc vượt nhẹ đỉnh cũ rồi suy yếu
+      max_distance_below_top1_pct: 1.8  # Phải thực sự tiến sát đỉnh 1 (trong biên 1.8%)
+      max_vol_ratio: 0.85               # Thanh khoản suy yếu cả phiên <= 0.85x MA20
+      min_vol_ratio: 0.25               # Loại bỏ nến dữ liệu lỗi / buổi sáng chưa đủ vol
+      max_vol_vs_top1: 0.78             # Vol yếu hơn đỉnh 1
     sell_stage3_breakdown:
-      max_drop_pct: -1.5              # Gãy xu hướng: giảm mạnh <= -1.5% thủng dứt khoát MA20
-      min_vol_ratio: 1.35             # Thanh khoản bán tháo >= 1.35x MA20
-      min_red_breadth_pct: 65.0       # Áp lực bán lan tỏa >= 65% rổ cổ phiếu giảm đỏ
+      min_prior_rally_pct: 6.0          # Xuất hiện sau nhịp tăng vùng đỉnh >= +6% (hoặc RSI đỉnh >= 64)
+      max_drop_pct: -1.5                # Gãy xu hướng: giảm mạnh <= -1.5% thủng dứt khoát MA20
+      min_vol_ratio: 1.35               # Thanh khoản bán tháo >= 1.35x MA20
+      min_red_breadth_pct: 65.0         # Áp lực bán lan tỏa >= 65% rổ cổ phiếu giảm đỏ
   # Ngưỡng phát hiện CALL MARGIN CHÉO toàn thị trường CKVN
   cross_margin_call:
     index_drop_pct: -2.2

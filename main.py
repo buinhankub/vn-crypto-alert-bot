@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 
 def scan_vn_market(
-    config: dict[str, Any], session: requests.Session
+    config: dict[str, Any], session: requests.Session, now_vn: datetime | None = None
 ) -> tuple[
     list[SymbolAlert],
     list[CrossMarginAlert],
@@ -104,7 +104,7 @@ def scan_vn_market(
     if corp:
         corporate_alerts.append(corp)
 
-    stage_status = evaluate_vn_market_stages(vnindex_df, stock_snapshots, stage_cfg)
+    stage_status = evaluate_vn_market_stages(vnindex_df, stock_snapshots, stage_cfg, now_vn=now_vn)
 
     logger.info(
         "Hoàn tất quét CKVN: lấy được %d/%d mã | %d tín hiệu 3/3 | Nấc Mua %d / Bán %d | %d Call Margin TT | %d Call Margin DN.",
@@ -249,7 +249,7 @@ def run_daily_heartbeat(
     # Nếu chưa có stage_status (khi gọi --send-heartbeat ngoài giờ giao dịch), tự tính ngay từ VNINDEX
     if stage_status is None:
         stage_cfg = config.get("vn_stock", {}).get("market_stages", {})
-        stage_status = evaluate_vn_market_stages(vnindex_df, [], stage_cfg)
+        stage_status = evaluate_vn_market_stages(vnindex_df, [], stage_cfg, now_vn=now_vn)
 
     btc_info: dict[str, Any] = {"ok": False}
     btc_df = fetch_binance_klines(btc_symbol, interval="1h", limit=120, session=session)
@@ -346,7 +346,7 @@ def main() -> int:
         # 1. Quét Chứng khoán VN (chỉ trong giờ giao dịch T2–T6 hoặc khi có --force-vn)
         if config.get("vn_stock", {}).get("enabled", True):
             if args.force_vn or is_vn_trading_time(config, now_vn):
-                vn_syms, vn_cm, vn_corp, stage_status = scan_vn_market(config, session)
+                vn_syms, vn_cm, vn_corp, stage_status = scan_vn_market(config, session, now_vn=now_vn)
                 all_symbol_alerts.extend(vn_syms)
                 all_cross_alerts.extend(vn_cm)
                 all_corporate_alerts.extend(vn_corp)
