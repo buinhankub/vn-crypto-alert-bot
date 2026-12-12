@@ -59,7 +59,7 @@ def build_heartbeat_message(
                 arrow = "🟢" if chg > 0 else "🔴" if chg < 0 else "🟡"
                 lines.append(
                     f"• {arrow} <b>{label}</b>: <b>{float(item['price']):,.2f}</b> "
-                    f"({chg:+.2f}%) | RSI(14): {float(item['rsi14']):.1f}"
+                    f"({chg:+.2f}%) | RSI(1W): {float(item.get('rsi_1w', item['rsi14'])):.1f}"
                 )
             else:
                 lines.append(f"• ⚠️ <b>{label}</b>: tạm không lấy được dữ liệu từ API")
@@ -118,7 +118,7 @@ def build_heartbeat_message(
         arrow = "🟢" if chg24 > 0 else "🔴" if chg24 < 0 else "🟡"
         lines.append(
             f"• {arrow} <b>BTC/USDT</b>: <b>${float(btc_info['price']):,.2f}</b> "
-            f"({chg24:+.2f}% / 24h) | RSI(1h): {float(btc_info['rsi14']):.1f}"
+            f"({chg24:+.2f}% / 24h) | RSI(1W): {float(btc_info['rsi14']):.1f}"
         )
     else:
         lines.append("• ⚠️ <b>BTC/USDT</b>: tạm không lấy được dữ liệu từ Binance")
@@ -212,9 +212,10 @@ def build_telegram_message(
         lines.append(f"🟢 <b>TÍN HIỆU 3/3 VÙNG ĐÁY ({len(bottoms)} mã)</b>")
         for a in bottoms:
             tag = "🇻🇳 CKVN" if a.market == "VN" else "🪙 CRYPTO"
+            tf_label = "Tuần 1W" if a.timeframe.upper() == "1W" else "Tháng 1M" if a.timeframe.upper() == "1M" else a.timeframe
             p_str = _format_price(a.market, a.price)
             lines.append(
-                f"• <b>{html.escape(a.symbol)}</b> ({tag}) — Giá: <b>{p_str}</b> ({a.pct_change:+.2f}%)"
+                f"• <b>{html.escape(a.symbol)}</b> ({tag} | <b>{tf_label}</b>) — Giá: <b>{p_str}</b> ({a.pct_change:+.2f}%)"
             )
             lines.append(
                 f"   RSI: {a.rsi14:.1f} | BB %B: {a.bb_pct_b:.2f} | Vol: {a.vol_ratio:.2f}x MA20"
@@ -227,9 +228,10 @@ def build_telegram_message(
         lines.append(f"🔴 <b>TÍN HIỆU 3/3 VÙNG ĐỈNH ({len(tops)} mã)</b>")
         for a in tops:
             tag = "🇻🇳 CKVN" if a.market == "VN" else "🪙 CRYPTO"
+            tf_label = "Tuần 1W" if a.timeframe.upper() == "1W" else "Tháng 1M" if a.timeframe.upper() == "1M" else a.timeframe
             p_str = _format_price(a.market, a.price)
             lines.append(
-                f"• <b>{html.escape(a.symbol)}</b> ({tag}) — Giá: <b>{p_str}</b> ({a.pct_change:+.2f}%)"
+                f"• <b>{html.escape(a.symbol)}</b> ({tag} | <b>{tf_label}</b>) — Giá: <b>{p_str}</b> ({a.pct_change:+.2f}%)"
             )
             lines.append(
                 f"   RSI: {a.rsi14:.1f} | BB %B: {a.bb_pct_b:.2f} | Vol: {a.vol_ratio:.2f}x MA20"

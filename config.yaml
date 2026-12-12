@@ -1,16 +1,18 @@
 # ==============================================================================
-# CẤU HÌNH BOT CẢNH BÁO CHỨNG KHOÁN VIỆT NAM, CRYPTO & CHỨNG CHỈ QUỸ MỞ
+# CẤU HÌNH BOT CẢNH BÁO TRUNG & DÀI HẠN (KHUNG TUẦN 1W & KHUNG THÁNG 1M)
+# Chứng khoán Việt Nam + Crypto (Binance) + Chứng chỉ quỹ mở
 # ==============================================================================
 
 timezone: "Asia/Ho_Chi_Minh"
 
-# Thời gian chống lặp lại cảnh báo (phút) cho cùng 1 mã & cùng loại tín hiệu
+# Thời gian chống lặp lại cảnh báo (phút) phù hợp nhịp đầu tư trung & dài hạn
 cooldown:
-  symbol_alert_minutes: 180            # 3 giờ cho tín hiệu 3/3 Đỉnh hoặc 3/3 Đáy
-  market_margin_call_minutes: 90       # 1.5 giờ cho cảnh báo Call Margin chéo toàn thị trường
+  weekly_symbol_alert_minutes: 1440    # 24 giờ cho tín hiệu 3/3 Khung Tuần (1W)
+  monthly_symbol_alert_minutes: 4320   # 72 giờ (3 ngày) cho tín hiệu 3/3 Khung Tháng (1M)
+  market_margin_call_minutes: 120      # 2 giờ cho cảnh báo Call Margin chéo toàn thị trường
   corporate_margin_call_minutes: 180   # 3 giờ cho cảnh báo Call Margin chéo cấp doanh nghiệp
   market_stage_minutes: 180            # 3 giờ cho cảnh báo Nấc Mua/Bán thị trường (Nấc 1-3)
-  fund_alert_minutes: 1440             # 24 giờ cho cảnh báo CCQ dưới MA100 tuần (NAV cập nhật theo ngày)
+  fund_alert_minutes: 1440             # 24 giờ cho cảnh báo CCQ dưới MA100 tuần
 
 # Bản tin "Điểm danh" hằng ngày lúc 15:10 chiều (GMT+7) xác nhận bot vẫn đang sống
 daily_heartbeat:
@@ -33,21 +35,22 @@ mutual_funds:
     - "VCBF-MGF"                   # Quỹ Đầu tư Cổ phiếu Tăng trưởng VCBF-MGF
     - "VMEEF"                      # Quỹ Đầu tư Cổ phiếu Kinh tế Hiện đại VinaCapital
 
-# Cấu hình Chứng khoán Việt Nam
+# Cấu hình Chứng khoán Việt Nam (Đầu tư Trung & Dài hạn: Khung Tuần 1W + Khung Tháng 1M)
 vn_stock:
   enabled: true
-  # Khung giờ quét theo giờ Việt Nam (Thứ 2 - Thứ 6)
   trading_sessions:
     - ["09:00", "11:35"]
     - ["13:00", "15:05"]
-  # Khung thời gian nến để tính chỉ báo 3/3 Đỉnh/Đáy ("D" = ngày, "60" = 1 giờ, "30" = 30 phút)
+  # Lấy ~6 năm dữ liệu nến ngày (2200 ngày) để gom chuẩn sang nến Tuần (~300 tuần) và nến Tháng (~72 tháng)
   timeframe: "D"
-  lookback_days: 120
-  # Chỉ số thị trường để đo Call Margin chéo & Phân tầng Nấc 0 -> 3
+  lookback_days: 2200
+  # Các khung thời gian quét 3/3 Đỉnh & 3/3 Đáy trung/dài hạn
+  signal_timeframes:
+    - "1W"
+    - "1M"
   indices:
     - "VNINDEX"
     - "VN30"
-  # Danh mục cổ phiếu theo dõi (VN30 + nhóm Chứng khoán, BĐS, Thép, Ngân hàng nhạy Margin)
   watchlist:
     # Ngân hàng & Trụ VN30
     - "VCB"
@@ -84,72 +87,87 @@ vn_stock:
     - "HPG"
     - "HSG"
     - "NKG"
-  # Ngưỡng phát hiện 3/3 Đáy & 3/3 Đỉnh cho từng mã CKVN
-  signals:
+
+  # --- THÔNG SỐ 3/3 ĐÁY & ĐỈNH KHUNG TUẦN (1W - TRUNG HẠN) ---
+  signals_weekly:
     bottom:
-      rsi_max: 30.0
-      bb_pct_b_max: 0.08
-      ema20_discount_pct: -5.0
-      volume_ratio_min: 1.4
+      rsi_max: 35.0                 # RSI(14) tuần quá bán trung hạn (<= 35)
+      bb_pct_b_max: 0.10            # Chạm/xuyên dải dưới BB(20,2) tuần
+      ema20_discount_pct: -8.0      # Chiết khấu >= 8% dưới EMA20 tuần
+      volume_ratio_min: 1.30        # Vol tuần bùng nổ >= 1.3x MA20 tuần (hoặc rút chân/phân kỳ dương)
       min_lower_wick_ratio: 0.30
     top:
-      rsi_min: 72.0
-      bb_pct_b_min: 0.95
-      ema20_premium_pct: 6.0
-      volume_ratio_min: 1.4
+      rsi_min: 70.0                 # RSI(14) tuần quá mua nóng (>= 70)
+      bb_pct_b_min: 0.92            # Vượt vùng dải trên BB(20,2) tuần
+      ema20_premium_pct: 10.0       # Kéo dãn >= 10% trên EMA20 tuần
+      volume_ratio_min: 1.30        # Vol tuần phân phối >= 1.3x MA20 tuần (hoặc râu trên/phân kỳ âm)
       min_upper_wick_ratio: 0.30
+
+  # --- THÔNG SỐ 3/3 ĐÁY & ĐỈNH KHUNG THÁNG (1M - DÀI HẠN / ĐẠI SÓNG) ---
+  signals_monthly:
+    bottom:
+      rsi_max: 38.0                 # RSI(14) tháng vùng đại đáy (<= 38)
+      bb_pct_b_max: 0.12            # Chạm/xuyên dải dưới BB(20,2) tháng
+      ema20_discount_pct: -12.0     # Chiết khấu >= 12% dưới EMA20 tháng
+      volume_ratio_min: 1.25        # Vol tháng gom mạnh >= 1.25x MA20 tháng (hoặc rút chân/phân kỳ dương)
+      min_lower_wick_ratio: 0.30
+    top:
+      rsi_min: 72.0                 # RSI(14) tháng vùng đại đỉnh (>= 72)
+      bb_pct_b_min: 0.92            # Vượt vùng dải trên BB(20,2) tháng
+      ema20_premium_pct: 15.0       # Kéo dãn >= 15% trên EMA20 tháng
+      volume_ratio_min: 1.25        # Vol tháng xả đỉnh >= 1.25x MA20 tháng (hoặc râu trên/phân kỳ âm)
+      min_upper_wick_ratio: 0.30
+
   # Phân tầng hành động thị trường VN-Index theo 4 trạng thái (Nấc 0 -> Nấc 3) cho cả Mua Đáy & Bán Đỉnh
   market_stages:
     enabled: true
-    # Chỉ đánh giá tín hiệu "cạn cung / yếu lực" (Nấc 2) từ 14:15 chiều trở đi (tránh vol buổi sáng bị ảo)
     low_vol_eval_after: "14:15"
-    # --- CHIỀU MUA TẠO ĐÁY (30% -> 40% -> 30%) ---
     buy_stage1_washout:
-      min_drawdown_from_high_pct: -6.0  # Thị trường phải đã rơi >= 6% từ đỉnh 20 phiên gần nhất
-      rsi_max: 36.0                     # Hoặc RSI(14) quá bán <= 36
-      min_lower_wick_ratio: 0.35        # Rút chân dưới >= 35% biên độ nến
-      min_rebound_from_low_pct: 1.2     # Đóng cửa hồi >= 1.2% từ đáy thấp nhất phiên
-      min_vol_ratio: 1.40               # Thanh khoản đột biến (vùng 22k-30k tỷ tương đương >= 1.4x MA20)
-      max_remaining_floor_pct: 12.0     # Quét sạch bán sàn diện rộng (còn <= 12% mã nằm sàn)
+      min_drawdown_from_high_pct: -6.0
+      rsi_max: 36.0
+      min_lower_wick_ratio: 0.35
+      min_rebound_from_low_pct: 1.2
+      min_vol_ratio: 1.40
+      max_remaining_floor_pct: 12.0
     buy_stage2_retest:
-      min_drawdown_at_bottom1_pct: -6.5 # Đáy 1 phải thuộc một nhịp rơi thực sự (>= 6.5% từ đỉnh 20 phiên)
-      bottom1_rsi_max: 36.0             # Hoặc RSI tại đáy 1 <= 36
-      bottom1_washout_vol_min: 1.35     # Hoặc đáy 1 có phiên wash-out vol nổ >= 1.35x MA20
-      lookback_min_bars: 2              # Kiểm định lại sau đáy 1 từ 2 đến 5 phiên
+      min_drawdown_at_bottom1_pct: -6.5
+      bottom1_rsi_max: 36.0
+      bottom1_washout_vol_min: 1.35
+      lookback_min_bars: 2
       lookback_max_bars: 5
-      low_tolerance_pct: 0.8            # Không thủng đáy 1 quá 0.8%
-      max_distance_above_bottom1_pct: 1.8 # Phải thực sự lùi sát vùng đáy 1 (cách <= 1.8%)
-      max_vol_ratio: 0.85               # Thanh khoản cạn cung cả phiên <= 0.85x MA20
-      min_vol_ratio: 0.25               # Loại bỏ nến dữ liệu lỗi / chưa khớp
-      max_vol_vs_bottom1: 0.75          # Vol thấp hơn rõ rệt phiên đáy 1
+      low_tolerance_pct: 0.8
+      max_distance_above_bottom1_pct: 1.8
+      max_vol_ratio: 0.85
+      min_vol_ratio: 0.25
+      max_vol_vs_bottom1: 0.75
     buy_stage3_ftd:
-      min_prior_drawdown_pct: -6.0      # Phải xuất hiện sau nhịp giảm >= 6% từ đỉnh 30 phiên (hoặc RSI đáy <= 40)
-      min_gain_pct: 1.5                 # Bùng nổ theo đà: tăng >= +1.5%
-      min_vol_ratio: 1.35               # Thanh khoản bùng nổ >= 1.35x MA20
-      min_green_breadth_pct: 65.0       # Dòng tiền lan tỏa >= 65% rổ cổ phiếu tăng xanh
-    # --- CHIỀU BÁN TẠO ĐỈNH (Hạ 30% -> Bán thêm 40% -> Bán nốt 30%) ---
+      min_prior_drawdown_pct: -6.0
+      min_gain_pct: 1.5
+      min_vol_ratio: 1.35
+      min_green_breadth_pct: 65.0
     sell_stage1_distribution:
-      min_rally_from_low_pct: 6.0       # Thị trường đã tăng nóng >= +6% từ đáy 20 phiên gần nhất
-      rsi_min: 70.0                     # Hoặc RSI(14) quá mua >= 70
-      min_upper_wick_ratio: 0.35        # Nến kéo xả râu trên dài >= 35%
-      min_drop_pct: -0.8                # Hoặc giảm <= -0.8% kèm vol phân phối lớn
-      min_vol_ratio: 1.40               # Thanh khoản phân phối đột biến >= 1.4x MA20
+      min_rally_from_low_pct: 6.0
+      rsi_min: 70.0
+      min_upper_wick_ratio: 0.35
+      min_drop_pct: -0.8
+      min_vol_ratio: 1.40
     sell_stage2_retest_top:
-      min_rally_at_top1_pct: 6.5        # Đỉnh 1 phải thuộc nhịp tăng nóng >= +6.5% từ đáy 20 phiên
-      top1_rsi_min: 68.0                # Hoặc RSI tại đỉnh 1 >= 68
-      lookback_min_bars: 2              # Test lại vùng đỉnh cũ sau 2 đến 7 phiên
+      min_rally_at_top1_pct: 6.5
+      top1_rsi_min: 68.0
+      lookback_min_bars: 2
       lookback_max_bars: 7
-      high_tolerance_pct: 1.2           # Chạm sát hoặc vượt nhẹ đỉnh cũ rồi suy yếu
-      max_distance_below_top1_pct: 1.8  # Phải thực sự tiến sát đỉnh 1 (trong biên 1.8%)
-      max_vol_ratio: 0.85               # Thanh khoản suy yếu cả phiên <= 0.85x MA20
-      min_vol_ratio: 0.25               # Loại bỏ nến dữ liệu lỗi / buổi sáng chưa đủ vol
-      max_vol_vs_top1: 0.78             # Vol yếu hơn đỉnh 1
+      high_tolerance_pct: 1.2
+      max_distance_below_top1_pct: 1.8
+      max_vol_ratio: 0.85
+      min_vol_ratio: 0.25
+      max_vol_vs_top1: 0.78
     sell_stage3_breakdown:
-      min_prior_rally_pct: 6.0          # Xuất hiện sau nhịp tăng vùng đỉnh >= +6% (hoặc RSI đỉnh >= 64)
-      max_drop_pct: -1.5                # Gãy xu hướng: giảm mạnh <= -1.5% thủng dứt khoát MA20
-      min_vol_ratio: 1.35               # Thanh khoản bán tháo >= 1.35x MA20
-      min_red_breadth_pct: 65.0         # Áp lực bán lan tỏa >= 65% rổ cổ phiếu giảm đỏ
-  # Ngưỡng phát hiện CALL MARGIN CHÉO toàn thị trường CKVN
+      min_prior_rally_pct: 6.0
+      max_drop_pct: -1.5
+      min_vol_ratio: 1.35
+      min_red_breadth_pct: 65.0
+
+  # Ngưỡng phát hiện CALL MARGIN CHÉO toàn thị trường CKVN (theo phiên ngày)
   cross_margin_call:
     index_drop_pct: -2.2
     heavy_drop_stock_pct: -4.5
@@ -157,6 +175,7 @@ vn_stock:
     min_heavy_drop_breadth_pct: 35.0
     min_near_floor_breadth_pct: 15.0
     min_avg_volume_ratio: 1.35
+
   # Ngưỡng phát hiện CALL MARGIN CHÉO CẤP DOANH NGHIỆP (giải chấp kho / cổ đông lớn / hệ sinh thái)
   corporate_cross_margin:
     enabled: true
@@ -172,11 +191,15 @@ vn_stock:
       "Nhóm Chứng khoán (kho margin)": ["SSI", "VND", "VCI", "HCM", "SHS", "VIX"]
       "Nhóm Thép & Vật liệu": ["HPG", "HSG", "NKG"]
 
-# Cấu hình Thị trường Crypto (Binance - Chạy 24/7)
+# Cấu hình Thị trường Crypto (Binance 24/7 — Đầu tư Trung & Dài hạn: Khung Tuần 1W + Khung Tháng 1M)
 crypto:
   enabled: true
-  timeframe: "1h"
-  candle_limit: 120
+  # Quét đồng thời Khung Tuần (1w) và Khung Tháng (1M) trực tiếp từ Binance
+  signal_timeframes:
+    - "1W"
+    - "1M"
+  weekly_candle_limit: 120          # 120 nến tuần (~2.3 năm)
+  monthly_candle_limit: 80          # 80 nến tháng (~6.5 năm)
   watchlist:
     - "BTCUSDT"
     - "ETHUSDT"
@@ -193,22 +216,41 @@ crypto:
     - "ARBUSDT"
     - "OPUSDT"
     - "PEPEUSDT"
-  signals:
+
+  # --- THÔNG SỐ 3/3 ĐÁY & ĐỈNH CRYPTO KHUNG TUẦN (1W - TRUNG HẠN) ---
+  signals_weekly:
     bottom:
-      rsi_max: 28.0
-      bb_pct_b_max: 0.05
-      ema20_discount_pct: -4.0
-      volume_ratio_min: 1.6
+      rsi_max: 34.0                 # RSI(14) tuần quá bán trung hạn (<= 34)
+      bb_pct_b_max: 0.08            # Chạm/xuyên dải dưới BB(20,2) tuần
+      ema20_discount_pct: -15.0     # Chiết khấu >= 15% dưới EMA20 tuần
+      volume_ratio_min: 1.40        # Vol tuần bán tháo >= 1.4x MA20 tuần (hoặc rút chân/phân kỳ dương)
       min_lower_wick_ratio: 0.30
     top:
-      rsi_min: 75.0
-      bb_pct_b_min: 0.96
-      ema20_premium_pct: 5.0
-      volume_ratio_min: 1.6
+      rsi_min: 74.0                 # RSI(14) tuần quá mua nóng (>= 74)
+      bb_pct_b_min: 0.94            # Vượt dải trên BB(20,2) tuần
+      ema20_premium_pct: 20.0       # Kéo dãn >= 20% trên EMA20 tuần
+      volume_ratio_min: 1.40        # Vol tuần phân phối >= 1.4x MA20 tuần (hoặc râu trên/phân kỳ âm)
       min_upper_wick_ratio: 0.30
+
+  # --- THÔNG SỐ 3/3 ĐÁY & ĐỈNH CRYPTO KHUNG THÁNG (1M - DÀI HẠN / CHU KỲ) ---
+  signals_monthly:
+    bottom:
+      rsi_max: 40.0                 # RSI(14) tháng vùng đáy chu kỳ (<= 40)
+      bb_pct_b_max: 0.12            # Chạm/xuyên dải dưới BB(20,2) tháng
+      ema20_discount_pct: -20.0     # Chiết khấu >= 20% dưới EMA20 tháng
+      volume_ratio_min: 1.30        # Vol tháng cao trào >= 1.3x MA20 tháng (hoặc rút chân/phân kỳ dương)
+      min_lower_wick_ratio: 0.30
+    top:
+      rsi_min: 76.0                 # RSI(14) tháng vùng đỉnh chu kỳ (>= 76)
+      bb_pct_b_min: 0.94            # Vượt dải trên BB(20,2) tháng
+      ema20_premium_pct: 30.0       # Kéo dãn >= 30% trên EMA20 tháng
+      volume_ratio_min: 1.30        # Vol tháng xả đỉnh >= 1.3x MA20 tháng (hoặc râu trên/phân kỳ âm)
+      min_upper_wick_ratio: 0.30
+
+  # Ngưỡng phát hiện CALL MARGIN CHÉO / LIQUIDATION CASCADE trên Crypto (giữ nhạy theo 24h & tuần)
   cross_margin_call:
-    btc_1h_drop_pct: -3.0
-    btc_24h_drop_pct: -6.0
-    alt_24h_drop_pct: -7.5
+    btc_1h_drop_pct: -8.0           # BTC sập mạnh <= -8% trong tuần hiện tại
+    btc_24h_drop_pct: -6.0          # HOẶC BTC sập <= -6% trong 24h
+    alt_24h_drop_pct: -8.0          # Altcoin đồng loạt xả sâu <= -8% trong 24h
     min_alt_dump_breadth_pct: 55.0
-    min_avg_volume_ratio: 1.8
+    min_avg_volume_ratio: 1.6

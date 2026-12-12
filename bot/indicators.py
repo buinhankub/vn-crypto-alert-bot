@@ -1,4 +1,4 @@
-"""Tính toán chỉ báo kỹ thuật thuần Pandas/NumPy (không phụ thuộc thư viện C ngoài)."""
+"""Tính toán chỉ báo kỹ thuật thuần Pandas/NumPy & gom nến khung Tuần (1W) / Khung Tháng (1M)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,55 @@ import numpy as np
 import pandas as pd
 
 
-def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
+def resample_ohlcv(df: pd.DataFrame, timeframe: str) -> pd.DataFrame:
+    """
+    Chuyển đổi DataFrame nến ngày (['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+    sang khung Tuần ('1W') hoặc khung Tháng ('1M').
+    """
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    tf = timeframe.strip().upper()
+    if tf in {"D", "1D"}:
+        return df.copy()
+
+    rule_map = {
+        "W": "W-FRI",
+        "1W": "W-FRI",
+        "M": "ME",
+        "1M": "ME",
+    }
+    rule = rule_map.get(tf)
+    if not rule:
+        return df.copy()
+
+    work = df.copy()
+    work["timestamp"] = pd.to_datetime(work["timestamp"], utc=True, errors="coerce")
+    for col in ("open", "high", "low", "close", "volume"):
+        work[col] = pd.to_numeric(work[col], errors="coerce")
+    work = work.dropna(subset=["timestamp", "open", "high", "low", "close"]).sort_values("timestamp")
+    if work.empty:
+        return pd.DataFrame()
+
+    resampled = (
+        work.set_index("timestamp")
+        .resample(rule)
+        .agg(
+            {
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+            }
+        )
+        .dropna(subset=["open", "high", "low", "close"])
+        .reset_index()
+    )
+    return resampled
+
+
+def compute_indicators(df: pd.DataFrame, min_bars: int = 24) -> pd.DataFrame:
     """
     Nhận DataFrame chuẩn với các cột: ['timestamp', 'open', 'high', 'low', 'close', 'volume'].
     Trả về bản sao đã bổ sung:
@@ -19,14 +67,14 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
       - pct_change: % thay đổi giá so với nến liền trước
       - lower_wick_ratio, upper_wick_ratio: Tỷ lệ râu nến rút chân / râu nến trên
     """
-    if df is None or len(df) < 30:
+    if df is None or len(df) < min_bars:
         return pd.DataFrame()
 
     out = df.copy()
     for col in ("open", "high", "low", "close", "volume"):
         out[col] = pd.to_numeric(out[col], errors="coerce")
     out = out.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
-    if len(out) < 30:
+    if len(out) < min_bars:
         return pd.DataFrame()
 
     close = out["close"]
@@ -85,7 +133,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def has_bullish_rsi_divergence(df: pd.DataFrame, lookback: int = 12) -> bool:
-    """Phát hiện phân kỳ dương RSI đơn giản: giá tạo đáy thấp hơn nhưng RSI tạo đáy cao hơn."""
+    """Phát hiện phân kỳ dương RSI: giá tạo đáy thấp hơn nhưng RSI tạo đáy cao hơn."""
     if len(df) < lookback + 5:
         return False
     recent = df.tail(lookback)
@@ -101,7 +149,7 @@ def has_bullish_rsi_divergence(df: pd.DataFrame, lookback: int = 12) -> bool:
 
 
 def has_bearish_rsi_divergence(df: pd.DataFrame, lookback: int = 12) -> bool:
-    """Phát hiện phân kỳ âm RSI đơn giản: giá tạo đỉnh cao hơn nhưng RSI tạo đỉnh thấp hơn."""
+    """Phát hiện phân kỳ âm RSI: giá tạo đỉnh cao hơn nhưng RSI tạo đỉnh thấp hơn."""
     if len(df) < lookback + 5:
         return False
     recent = df.tail(lookback)

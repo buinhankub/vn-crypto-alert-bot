@@ -27,6 +27,7 @@ class SymbolAlert:
     ema20_dist_pct: float
     vol_ratio: float
     reasons: list[str] = field(default_factory=list)
+    timeframe: str = "1W" # "1W" (Tuần) hoặc "1M" (Tháng)
 
 
 @dataclass
@@ -485,6 +486,7 @@ def evaluate_symbol_signals(
     symbol: str,
     df: pd.DataFrame,
     signal_cfg: dict[str, Any],
+    timeframe: str = "1W",
 ) -> tuple[SymbolAlert | None, dict[str, Any] | None]:
     """Đánh giá 1 mã cổ phiếu/coin theo bộ 3/3 tiêu chí Vùng Đáy hoặc 3/3 tiêu chí Vùng Đỉnh."""
     ind = compute_indicators(df)
@@ -555,6 +557,7 @@ def evaluate_symbol_signals(
                 market=market,
                 symbol=symbol,
                 alert_type="BOTTOM_3_3",
+                timeframe=timeframe,
                 price=price,
                 pct_change=pct_change,
                 rsi14=rsi14,
@@ -599,6 +602,7 @@ def evaluate_symbol_signals(
                 market=market,
                 symbol=symbol,
                 alert_type="TOP_3_3",
+                timeframe=timeframe,
                 price=price,
                 pct_change=pct_change,
                 rsi14=rsi14,
